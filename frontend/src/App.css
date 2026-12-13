@@ -20,3 +20,12 @@ table { width: 100%; margin-top: 1.25rem; border-collapse: collapse; }
 caption { font-weight: 650; text-align: left; }
 th, td { text-align: left; padding: 0.5rem; border-bottom: 1px solid #a8bdae; }
 [role='alert'] { color: #9d2e1f; }
+
+.page-nav, main > fieldset { margin-block: 1rem; }
+.page-nav [aria-current='page'] { outline: 2px solid #176048; outline-offset: 2px; }
+fieldset { margin: 0 0 1rem; border: 1px solid #a8bdae; border-radius: 0.5rem; }
+.leaflet-marker-icon.simulation-pin { filter: hue-rotate(85deg) saturate(1.6); }
+.session-badge { padding: 0.25rem 0.6rem; border-radius: 1rem; background: #e4eee8; color: #18352d; }
+.session-badge[data-active='true'] { background: #176048; color: #fff; }
+dt { font-weight: 650; }
+dd { margin: 0 0 0.65rem; }

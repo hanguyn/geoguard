@@ -1,143 +1,130 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { AttendanceDemo } from './components/AttendanceDemo'
-import { GeoSimulator } from './components/GeoSimulator'
+import { DeviceLocation } from './components/DeviceLocation'
+import type { DevicePoint } from './components/DeviceLocation'
+import { GeoSimulator, PointEditor } from './components/GeoSimulator'
 import { MapView } from './components/MapView'
 import { ResultTable } from './components/ResultTable'
-import type { Coordinates, CoordinateInput, EvaluationResult } from './types'
+import { API, formatPoint } from './location'
+import type { Coordinates, EvaluationResult, SimulationStatus } from './types'
 import './App.css'
 
-type SamplePoint = Coordinates & { label: string }
-type Samples = { hanoi_device: SamplePoint; hcm_target: SamplePoint }
-
-const fallback: Samples = {
-  hanoi_device: { latitude: 21.0285, longitude: 105.8542, label: 'Dữ liệu mẫu thiết bị - Hà Nội' },
-  hcm_target: { latitude: 10.7546, longitude: 106.6830, label: 'Địa điểm thử nghiệm - 139 Cao Đạt, Q5' },
-}
-
-function coordinateInput(point: Coordinates): CoordinateInput {
-  return { latitude: String(point.latitude), longitude: String(point.longitude) }
-}
-
-function readCoordinates(input: CoordinateInput): Coordinates | null {
-  if (!input.latitude.trim() || !input.longitude.trim()) return null
-  const latitude = Number(input.latitude)
-  const longitude = Number(input.longitude)
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
-      Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null
-  return { latitude, longitude }
-}
+type PointKind = 'target' | 'simulation'
 
 export default function App() {
-  const [samples, setSamples] = useState(fallback)
-  const [sampleError, setSampleError] = useState('')
-  const [gps, setGps] = useState<Coordinates | null>(null)
-  const [gpsMessage, setGpsMessage] = useState('')
-  const [gpsPending, setGpsPending] = useState(false)
-  const [confirmed, setConfirmed] = useState<Coordinates | null>(null)
-  const [editing, setEditing] = useState<CoordinateInput | null>(null)
-  const [camera, setCamera] = useState<Coordinates | null>(null)
+  const [device, setDevice] = useState<DevicePoint | null>(null)
+  const [real, setReal] = useState<Coordinates | null>(null)
+  const [target, setTarget] = useState<Coordinates | null>(null)
+  const [simulation, setSimulation] = useState<Coordinates | null>(null)
+  const [focus, setFocus] = useState<Coordinates | null>(null)
+  const [mapMode, setMapMode] = useState<PointKind>('target')
+  const [page, setPage] = useState<'setup' | 'attendance'>('setup')
+  const [status, setStatus] = useState<SimulationStatus | null>(null)
+  const [action, setAction] = useState<'start' | 'stop' | null>(null)
+  const [syncError, setSyncError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [results, setResults] = useState<EvaluationResult[]>([])
-  const gpsRequest = useRef(0)
+  const mutation = useRef({ version: 0, pending: false })
+  const selectDevice = useCallback((value: DevicePoint) => {
+    setDevice(value)
+    setFocus(value.point)
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
-    axios.get<Samples>('http://127.0.0.1:8000/api/samples', {
-      signal: controller.signal,
-      timeout: 5000,
-    }).then(({ data }) => setSamples(data)).catch(() => {
-      if (!controller.signal.aborted) setSampleError('Không tải được mẫu từ API. Đang dùng mẫu tích hợp.')
-    })
-    return () => controller.abort()
+    let timer: ReturnType<typeof setTimeout>
+    async function sync() {
+      const version = mutation.current.version
+      try {
+        if (mutation.current.pending) return
+        const { data } = await axios.get<SimulationStatus>(`${API}/api/simulation/status`, {
+          signal: controller.signal, timeout: 4000,
+        })
+        if (controller.signal.aborted || version !== mutation.current.version) return
+        setStatus(data)
+        setSyncError('')
+      } catch {
+        if (controller.signal.aborted || version !== mutation.current.version) return
+        setStatus(null)
+        setSyncError('Không thể đồng bộ phiên mô phỏng. Hãy kiểm tra kết nối backend.')
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(sync, 1000)
+      }
+    }
+
+    void sync()
+    return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
-  const device = gps ?? samples.hanoi_device
-  const deviceLabel = gps ? 'Vị trí GPS trình duyệt' : samples.hanoi_device.label
-  const target = confirmed ?? samples.hcm_target
-  const input = editing ?? coordinateInput(target)
-  const draft = readCoordinates(input)
-  const changed = !draft || draft.latitude !== target.latitude || draft.longitude !== target.longitude
+  function selectPoint(kind: PointKind, point: Coordinates, recenter = false) {
+    if (kind === 'target') setTarget(point)
+    else setSimulation(point)
+    if (recenter) setFocus(point)
+  }
 
-  function getGps() {
-    if (!navigator.geolocation) {
-      setGpsMessage('Trình duyệt không hỗ trợ GPS. Đang dùng mẫu Hà Nội.')
-      setGps(null)
-      return
+  async function updateSession(next: 'start' | 'stop') {
+    if (mutation.current.pending || (next === 'start' && !simulation)) return
+    mutation.current = { version: mutation.current.version + 1, pending: true }
+    setAction(next)
+    setActionError('')
+    try {
+      const { data } = await axios.post<SimulationStatus>(
+        `${API}/api/simulation/${next}`, next === 'start' ? simulation : undefined, { timeout: 5000 },
+      )
+      setStatus(data)
+      setSyncError('')
+    } catch {
+      setStatus(null)
+      setActionError(next === 'start' ? 'Không thể bắt đầu mô phỏng.' : 'Không xác nhận được việc dừng mô phỏng.')
+    } finally {
+      mutation.current.pending = false
+      setAction(null)
     }
-    const requestId = ++gpsRequest.current
-    setGpsMessage('')
-    setGpsPending(true)
-    navigator.geolocation.getCurrentPosition(({ coords }) => {
-      if (requestId !== gpsRequest.current) return
-      const point = { latitude: coords.latitude, longitude: coords.longitude }
-      setGps(point)
-      setCamera(point)
-      setGpsPending(false)
-    }, (error) => {
-      if (requestId !== gpsRequest.current) return
-      setGps(null)
-      setGpsPending(false)
-      setGpsMessage(error.code === error.PERMISSION_DENIED
-        ? 'Quyền truy cập vị trí bị từ chối. Đang dùng mẫu Hà Nội.'
-        : 'Không lấy được vị trí GPS. Đang dùng mẫu Hà Nội.')
-    }, { timeout: 8000 })
   }
 
-  function reset() {
-    gpsRequest.current += 1
-    setGps(null)
-    setGpsPending(false)
-    setGpsMessage('')
-    setConfirmed(null)
-    setEditing(null)
-    setCamera({ ...samples.hcm_target })
-  }
+  const active = action === 'stop' || status?.active === true
+  const effective = action === 'stop' ? real : status?.active ? status.coordinates : status ? real : null
+  const source = effective ? (action !== 'stop' && status?.active ? 'Mô phỏng' : 'Thiết bị thật') : null
 
   return (
     <main>
       <h1>GeoGuard</h1>
-      <p>{samples.hcm_target.label}</p>
-      {sampleError && <p role="status">{sampleError}</p>}
-      <div className="actions">
-        <button type="button" onClick={getGps} disabled={gpsPending}>
-          {gpsPending ? 'Đang lấy vị trí…' : 'Dùng vị trí GPS'}
-        </button>
-        <button type="button" onClick={() => setCamera({ ...device })}>Xem điểm thiết bị</button>
-        <button type="button" onClick={() => setCamera({ ...(draft ?? target) })}>Xem ghim mô phỏng</button>
+      <nav className="actions page-nav" aria-label="Trang GeoGuard">
+        <button type="button" aria-current={page === 'setup' ? 'page' : undefined}
+          onClick={() => setPage('setup')}>Thiết lập mô phỏng</button>
+        <button type="button" aria-current={page === 'attendance' ? 'page' : undefined}
+          onClick={() => setPage('attendance')}>Trang điểm danh thử nghiệm</button>
+      </nav>
+      <div hidden={page !== 'setup'}>
+        <DeviceLocation device={device} onDevice={selectDevice} onReal={setReal} />
+        <PointEditor title="Tâm vùng kiểm thử (R = 100 m)" point={target}
+          onSelect={(point) => selectPoint('target', point, true)} />
+        <PointEditor title="Điểm mô phỏng" point={simulation}
+          onSelect={(point) => selectPoint('simulation', point, true)} />
+        <label>
+          Chọn điểm khi bấm bản đồ <select value={mapMode} onChange={(event) => {
+            setMapMode(event.currentTarget.value === 'target' ? 'target' : 'simulation')
+          }}>
+            <option value="target">Tâm vùng</option>
+            <option value="simulation">Điểm mô phỏng</option>
+          </select>
+        </label>
+        <p>Kéo từng ghim để chỉnh tọa độ của điểm tương ứng.</p>
+        {page === 'setup' && <MapView device={device} target={target} simulation={simulation}
+          focus={focus} onPick={(kind, point) => selectPoint(kind ?? mapMode, point)} />}
+        {target && <p>Tâm vùng đang áp dụng {formatPoint(target)}</p>}
       </div>
-      {gpsMessage && <p role="status">{gpsMessage}</p>}
-      <p>{deviceLabel} ({device.latitude.toFixed(5)}, {device.longitude.toFixed(5)})</p>
-      <GeoSimulator
-        input={input}
-        onInput={setEditing}
-        onSelect={(point) => { setEditing(coordinateInput(point)); setCamera(point) }}
-        onConfirm={() => {
-          if (!draft) return
-          setConfirmed(draft)
-          setEditing(null)
-          setCamera(draft)
-        }}
-        onReset={reset}
-      />
-      <p>Bấm lên bản đồ hoặc kéo ghim xanh để chỉnh tâm vùng.</p>
-      <MapView
-        device={device}
-        deviceLabel={deviceLabel}
-        target={target}
-        draft={draft ?? target}
-        focus={camera ?? samples.hcm_target}
-        onPick={(point) => setEditing(coordinateInput(point))}
-      />
-      <p role="status">
-        Tâm vùng 100 m đã xác nhận ({target.latitude.toFixed(5)}, {target.longitude.toFixed(5)})
-        {changed && ' · Ghim đang chỉnh chưa được xác nhận.'}
-      </p>
-      <AttendanceDemo
-        device={device}
-        target={target}
-        onResult={(result) => setResults((current) => [result, ...current])}
-      />
-      <ResultTable results={results} />
+      <GeoSimulator active={active} ready={status !== null} action={action}
+        canStart={simulation !== null} onAction={updateSession} />
+      {syncError && <p role="alert">{syncError}</p>}
+      {actionError && <p role="alert">{actionError}</p>}
+      {page === 'attendance' && <>
+        <AttendanceDemo key={JSON.stringify([status?.session_id, target, effective, source])}
+          device={effective} target={target} source={source}
+          onResult={(result) => setResults((current) => [result, ...current])} />
+        <ResultTable results={results} />
+      </>}
     </main>
   )
 }

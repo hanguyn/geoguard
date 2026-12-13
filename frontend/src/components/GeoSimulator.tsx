@@ -1,27 +1,30 @@
-import { useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import axios from 'axios'
+import { API, coordinateInput, readCoordinates } from '../location'
 import type { Coordinates, CoordinateInput } from '../types'
+import { CoordinateFields } from './CoordinateFields'
 
 type Suggestion = { display_name: string; lat: number; lon: number }
 
-type GeoSimulatorProps = {
-  input: CoordinateInput
-  onInput: (input: CoordinateInput) => void
+export function PointEditor({ title, point, onSelect }: {
+  title: string
+  point: Coordinates | null
   onSelect: (point: Coordinates) => void
-  onConfirm: () => void
-  onReset: () => void
-}
-
-export function GeoSimulator({ input, onInput, onSelect, onConfirm, onReset }: GeoSimulatorProps) {
+}) {
+  const addressId = useId()
   const [query, setQuery] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestion[]>([])
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
-  const searchId = useRef(0)
+  const [edit, setEdit] = useState<{ point: Coordinates | null; input: CoordinateInput } | null>(null)
+  const request = useRef<AbortController | null>(null)
+  const input = edit && edit.point === point ? edit.input : coordinateInput(point)
+
+  useEffect(() => () => request.current?.abort(), [])
 
   function clearSearch() {
-    searchId.current += 1
+    request.current?.abort()
     setSuggestions([])
     setPending(false)
     setError('')
@@ -31,42 +34,45 @@ export function GeoSimulator({ input, onInput, onSelect, onConfirm, onReset }: G
     event.preventDefault()
     const address = query.trim()
     if (!address || pending) return
-    const requestId = ++searchId.current
+    clearSearch()
+    const controller = new AbortController()
+    request.current = controller
     setPending(true)
-    setError('')
-    setSuggestions([])
     try {
-      const { data } = await axios.get<Suggestion[]>('http://127.0.0.1:8000/api/geocode', {
-        params: { q: address },
-        timeout: 8000,
+      const { data } = await axios.get<Suggestion[]>(`${API}/api/geocode`, {
+        params: { q: address }, timeout: 8000, signal: controller.signal,
       })
-      if (requestId === searchId.current) setSuggestions(data)
+      if (!controller.signal.aborted) {
+        setSuggestions(data)
+        if (!data.length) setError('Không tìm thấy địa chỉ.')
+      }
     } catch (err) {
-      if (requestId !== searchId.current) return
+      if (controller.signal.aborted) return
       const detail = axios.isAxiosError<{ detail?: string }>(err) ? err.response?.data.detail : undefined
       setError(detail ?? 'Không kết nối được API tìm địa chỉ.')
     } finally {
-      if (requestId === searchId.current) setPending(false)
+      if (!controller.signal.aborted) setPending(false)
     }
   }
 
   return (
-    <section aria-label="Chỉnh tâm vùng kiểm thử">
+    <fieldset>
+      <legend>{title}</legend>
       <form onSubmit={search} className="geocode-search">
-        <label htmlFor="address">Địa chỉ</label>
-        <input id="address" type="search" required value={query} onChange={(event) => {
+        <label htmlFor={addressId}>Địa chỉ</label>
+        <input id={addressId} type="search" required value={query} onChange={(event) => {
           setQuery(event.currentTarget.value)
           clearSearch()
-        }} placeholder="139 Cao Đạt, Quận 5, TP.HCM" />
+        }} placeholder="Nhập địa chỉ cần tìm" />
         <button type="submit" disabled={pending || !query.trim()}>
           {pending ? 'Đang tìm…' : 'Tìm địa chỉ'}
         </button>
       </form>
-      {error && <p role="alert">{error} Hãy bấm lên bản đồ, kéo ghim hoặc nhập tọa độ thủ công.</p>}
+      {error && <p role="alert">{error} Bạn có thể chọn trên bản đồ hoặc nhập tọa độ.</p>}
       {suggestions.length > 0 && (
         <ul className="suggestions" aria-label="Địa chỉ gợi ý">
-          {suggestions.map((result, index) => (
-            <li key={index}>
+          {suggestions.map((result) => (
+            <li key={`${result.display_name}:${result.lat}:${result.lon}`}>
               <button type="button" onClick={() => {
                 setQuery(result.display_name)
                 clearSearch()
@@ -76,24 +82,38 @@ export function GeoSimulator({ input, onInput, onSelect, onConfirm, onReset }: G
           ))}
         </ul>
       )}
-      <form onSubmit={(event) => { event.preventDefault(); onConfirm() }}>
-        <label>
-          Latitude
-          <input required type="number" min="-90" max="90" step="any" value={input.latitude}
-            onChange={(event) => onInput({ ...input, latitude: event.currentTarget.value })} />
-        </label>
-        <label>
-          Longitude
-          <input required type="number" min="-180" max="180" step="any" value={input.longitude}
-            onChange={(event) => onInput({ ...input, longitude: event.currentTarget.value })} />
-        </label>
-        <button type="submit">Xác nhận tâm vùng</button>
-        <button type="button" onClick={() => {
-          setQuery('')
-          clearSearch()
-          onReset()
-        }}>{'Đặt lại mẫu Hà Nội -> 139 Cao Đạt'}</button>
+      <form onSubmit={(event) => {
+        event.preventDefault()
+        const coordinates = readCoordinates(input)
+        if (coordinates) onSelect(coordinates)
+      }}>
+        <CoordinateFields input={input} onInput={(value) => setEdit({ point, input: value })} />
+        <button type="submit">Áp dụng tọa độ</button>
       </form>
-    </section>
+    </fieldset>
+  )
+}
+
+export function GeoSimulator({ active, ready, action, canStart, onAction }: {
+  active: boolean
+  ready: boolean
+  action: 'start' | 'stop' | null
+  canStart: boolean
+  onAction: (action: 'start' | 'stop') => void
+}) {
+  return (
+    <fieldset>
+      <legend>Phiên mô phỏng</legend>
+      <div className="actions">
+        <span className="session-badge" data-active={active} role="status">
+          {action === 'stop' ? 'Đang dừng…' : action === 'start' ? 'Đang bắt đầu…'
+            : !ready ? 'Chưa đồng bộ' : active ? 'Đang mô phỏng' : 'Đã dừng'}
+        </span>
+        <button type="button" disabled={!ready || active || !canStart || action !== null}
+          onClick={() => onAction('start')}>Bắt đầu mô phỏng</button>
+        <button type="button" disabled={!active || action !== null}
+          onClick={() => onAction('stop')}>Dừng mô phỏng</button>
+      </div>
+    </fieldset>
   )
 }

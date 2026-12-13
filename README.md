@@ -1,6 +1,6 @@
 # GeoGuard
 
-GeoGuard là bản demo đánh giá điểm danh theo vị trí thiết bị, bán kính 100 m và sai số đo. Mẫu gồm điểm thiết bị Hà Nội và điểm đích 139 Cao Đạt, Q5, TP.HCM.
+GeoGuard là bản demo đánh giá điểm danh theo vị trí thiết bị, bán kính 100 m và sai số đo.
 
 ## Kiến trúc
 
@@ -31,9 +31,11 @@ npm ci
 npm run dev -- --strictPort
 ```
 
-Mở [GeoGuard](http://localhost:5173). Chọn **Dùng vị trí GPS** nếu muốn dùng vị trí trình duyệt. Mẫu thiết bị mặc định là Hà Nội.
+Mở [GeoGuard](http://localhost:5173) và trả lời yêu cầu quyền vị trí. Nếu không lấy được GPS, bạn có thể nhập tọa độ thiết bị hoặc chọn một mẫu có nhãn.
 
-Tìm địa chỉ để đưa ghim đến một kết quả Nominatim. Bạn cũng có thể bấm lên bản đồ, kéo ghim hoặc nhập tọa độ. Chọn **Xác nhận tâm vùng** để cập nhật vòng 100 m và dùng tâm mới khi đánh giá.
+Chọn **Tâm vùng kiểm thử** và **Điểm mô phỏng** riêng bằng tìm địa chỉ, bản đồ hoặc nhập tọa độ. Sau khi bấm **Bắt đầu mô phỏng**, mở **Trang điểm danh thử nghiệm** để xem nguồn tọa độ và khoảng cách đến tâm vùng. Khi dừng phiên, trang dùng vị trí thực tế từ trình duyệt nếu có, hoặc hiển thị **Đang chờ vị trí mới...**.
+
+API phiên mô phỏng cung cấp `POST /api/simulation/start`, `POST /api/simulation/stop` và `GET /api/simulation/status`. Backend chạy một phiên demo chung trong bộ nhớ của một tiến trình. Phiên kết thúc khi tiến trình khởi động lại. Tọa độ GPS dùng để hiển thị khi chờ phiên được lấy trực tiếp từ trình duyệt.
 
 Bản đồ nền cần kết nối đến máy chủ ô bản đồ OpenStreetMap. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
 
@@ -42,8 +44,8 @@ Bản đồ nền cần kết nối đến máy chủ ô bản đồ OpenStreetM
 | Tuần | Nội dung |
 | --- | --- |
 | 1 | Dựng backend, frontend, SQLite và dữ liệu mẫu. |
-| 2 | Hoàn thiện bản đồ, kịch bản mô phỏng và luồng quyền vị trí. |
-| 3 | Hoàn thiện tra địa chỉ, tín hiệu GeoIP và quản lý phiên theo dõi. |
+| 2 | Hoàn thiện chọn vị trí, vòng đời phiên mô phỏng và trang điểm danh thử nghiệm. |
+| 3 | Hoàn thiện tra địa chỉ và tín hiệu GeoIP. |
 | 4 | Chạy nghiệm thu, rà soát xử lý lỗi và cập nhật hướng dẫn demo. |
 
 Xem [8 ca kiểm thử nghiệm thu](docs/test_cases.md).
