@@ -33,11 +33,11 @@ npm run dev -- --strictPort
 
 Mở [GeoGuard](http://localhost:5173) và trả lời yêu cầu quyền vị trí. Nếu không lấy được GPS, bạn có thể nhập tọa độ thiết bị hoặc chọn một mẫu có nhãn.
 
-Chọn **Tâm vùng kiểm thử** và **Điểm mô phỏng** riêng bằng tìm địa chỉ, bản đồ hoặc nhập tọa độ. Sau khi bấm **Bắt đầu mô phỏng**, mở **Trang điểm danh thử nghiệm** để xem nguồn tọa độ và khoảng cách đến tâm vùng. Khi dừng phiên, trang dùng vị trí thực tế từ trình duyệt nếu có, hoặc hiển thị **Đang chờ vị trí mới...**.
+Chọn tâm ở tab **Vùng kiểm thử** và điểm mô phỏng ở tab **Mô phỏng & Điểm danh** bằng tìm địa chỉ, bản đồ hoặc nhập tọa độ. Thanh công cụ trên bản đồ cho phép chọn loại điểm cần đặt. Bấm **Bắt đầu mô phỏng** ở chân sidebar, rồi xem nguồn tọa độ và khoảng cách trong thẻ **Điểm danh thử nghiệm**. Khi dừng phiên, trang dùng vị trí thực tế từ trình duyệt nếu có, hoặc hiển thị **Đang chờ vị trí mới...**.
 
 API phiên mô phỏng cung cấp `POST /api/simulation/start`, `POST /api/simulation/stop` và `GET /api/simulation/status`. Backend chạy một phiên demo chung trong bộ nhớ của một tiến trình. Phiên kết thúc khi tiến trình khởi động lại. Tọa độ GPS dùng để hiển thị khi chờ phiên được lấy trực tiếp từ trình duyệt.
 
-Bản đồ nền cần kết nối đến máy chủ ô bản đồ OpenStreetMap. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
+Bản đồ nền cần kết nối đến máy chủ ô bản đồ CARTO Positron. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
 
 ## Lộ trình 4 tuần
 

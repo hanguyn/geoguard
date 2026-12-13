@@ -3,14 +3,14 @@ import axios from 'axios'
 import { AttendanceDemo } from './components/AttendanceDemo'
 import { DeviceLocation } from './components/DeviceLocation'
 import type { DevicePoint } from './components/DeviceLocation'
-import { GeoSimulator, PointEditor } from './components/GeoSimulator'
+import { GeoSimulator } from './components/GeoSimulator'
+import { PointEditor } from './components/PointEditor'
 import { MapView } from './components/MapView'
+import type { MapMode } from './components/MapView'
 import { ResultTable } from './components/ResultTable'
-import { API, formatPoint } from './location'
+import { API } from './location'
 import type { Coordinates, EvaluationResult, SimulationStatus } from './types'
 import './App.css'
-
-type PointKind = 'target' | 'simulation'
 
 export default function App() {
   const [device, setDevice] = useState<DevicePoint | null>(null)
@@ -18,8 +18,8 @@ export default function App() {
   const [target, setTarget] = useState<Coordinates | null>(null)
   const [simulation, setSimulation] = useState<Coordinates | null>(null)
   const [focus, setFocus] = useState<Coordinates | null>(null)
-  const [mapMode, setMapMode] = useState<PointKind>('target')
-  const [page, setPage] = useState<'setup' | 'attendance'>('setup')
+  const [mapMode, setMapMode] = useState<MapMode>('target')
+  const [accuracy, setAccuracy] = useState('10')
   const [status, setStatus] = useState<SimulationStatus | null>(null)
   const [action, setAction] = useState<'start' | 'stop' | null>(null)
   const [syncError, setSyncError] = useState('')
@@ -57,9 +57,10 @@ export default function App() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
-  function selectPoint(kind: PointKind, point: Coordinates, recenter = false) {
+  function selectPoint(kind: MapMode, point: Coordinates, recenter = false) {
     if (kind === 'target') setTarget(point)
-    else setSimulation(point)
+    else if (kind === 'simulation') setSimulation(point)
+    else setDevice({ point, label: 'Vị trí gốc chọn trên bản đồ' })
     if (recenter) setFocus(point)
   }
 
@@ -88,43 +89,26 @@ export default function App() {
   const source = effective ? (action !== 'stop' && status?.active ? 'Mô phỏng' : 'Thiết bị thật') : null
 
   return (
-    <main>
-      <h1>GeoGuard</h1>
-      <nav className="actions page-nav" aria-label="Trang GeoGuard">
-        <button type="button" aria-current={page === 'setup' ? 'page' : undefined}
-          onClick={() => setPage('setup')}>Thiết lập mô phỏng</button>
-        <button type="button" aria-current={page === 'attendance' ? 'page' : undefined}
-          onClick={() => setPage('attendance')}>Trang điểm danh thử nghiệm</button>
-      </nav>
-      <div hidden={page !== 'setup'}>
-        <DeviceLocation device={device} onDevice={selectDevice} onReal={setReal} />
-        <PointEditor title="Tâm vùng kiểm thử (R = 100 m)" point={target}
-          onSelect={(point) => selectPoint('target', point, true)} />
-        <PointEditor title="Điểm mô phỏng" point={simulation}
-          onSelect={(point) => selectPoint('simulation', point, true)} />
-        <label>
-          Chọn điểm khi bấm bản đồ <select value={mapMode} onChange={(event) => {
-            setMapMode(event.currentTarget.value === 'target' ? 'target' : 'simulation')
-          }}>
-            <option value="target">Tâm vùng</option>
-            <option value="simulation">Điểm mô phỏng</option>
-          </select>
-        </label>
-        <p>Kéo từng ghim để chỉnh tọa độ của điểm tương ứng.</p>
-        {page === 'setup' && <MapView device={device} target={target} simulation={simulation}
-          focus={focus} onPick={(kind, point) => selectPoint(kind ?? mapMode, point)} />}
-        {target && <p>Tâm vùng đang áp dụng {formatPoint(target)}</p>}
-      </div>
+    <main className="workspace" aria-label="GeoGuard">
+      <MapView device={device} target={target} simulation={simulation} focus={focus}
+        mode={mapMode} onMode={setMapMode} onPick={selectPoint} />
       <GeoSimulator active={active} ready={status !== null} action={action}
-        canStart={simulation !== null} onAction={updateSession} />
-      {syncError && <p role="alert">{syncError}</p>}
-      {actionError && <p role="alert">{actionError}</p>}
-      {page === 'attendance' && <>
-        <AttendanceDemo key={JSON.stringify([status?.session_id, target, effective, source])}
-          device={effective} target={target} source={source}
-          onResult={(result) => setResults((current) => [result, ...current])} />
-        <ResultTable results={results} />
-      </>}
+        canStart={simulation !== null} onAction={updateSession} error={actionError || syncError}
+        panels={[
+          <DeviceLocation device={device} onDevice={selectDevice} onReal={setReal} />,
+          <PointEditor kind="target" point={target} onSelect={(point) => selectPoint('target', point, true)} />,
+          <>
+            <PointEditor kind="simulation" point={simulation}
+              onSelect={(point) => selectPoint('simulation', point, true)} />
+            <AttendanceDemo key={JSON.stringify([status?.session_id, target, effective, source])}
+              device={effective} target={target} source={source} accuracy={accuracy} onAccuracy={setAccuracy}
+              onResult={(result) => setResults((current) => [result, ...current])} />
+            {results.length > 0 && <details className="panel-card result-history">
+              <summary>Lịch sử đánh giá ({results.length})</summary>
+              <ResultTable results={results} />
+            </details>}
+          </>,
+        ]} />
     </main>
   )
 }

@@ -1,26 +1,21 @@
-import { useEffect } from 'react'
-import { icon } from 'leaflet'
-import markerUrl from 'leaflet/dist/images/marker-icon.png'
-import markerRetinaUrl from 'leaflet/dist/images/marker-icon-2x.png'
-import shadowUrl from 'leaflet/dist/images/marker-shadow.png'
-import { Circle, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { useEffect, useMemo } from 'react'
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { divIcon } from 'leaflet'
+import { Crosshair, LocateFixed, MapPin } from 'lucide-react'
+import { Circle, MapContainer, Marker, Popup, TileLayer, ZoomControl, useMap, useMapEvents } from 'react-leaflet'
 import 'leaflet/dist/leaflet.css'
 import { GEOFENCE_RADIUS } from '../location'
 import type { Coordinates } from '../types'
 import type { DevicePoint } from './DeviceLocation'
 
-const markerOptions = {
-  iconUrl: markerUrl,
-  iconRetinaUrl: markerRetinaUrl,
-  shadowUrl,
-  iconSize: [25, 41] as [number, number],
-  iconAnchor: [12, 41] as [number, number],
-  popupAnchor: [1, -34] as [number, number],
-  shadowSize: [41, 41] as [number, number],
-}
-const deviceIcon = icon({ ...markerOptions, className: 'device-pin' })
-const targetIcon = icon(markerOptions)
-const simulationIcon = icon({ ...markerOptions, className: 'simulation-pin' })
+export type MapMode = 'target' | 'simulation' | 'device'
+
+const mapTools = [
+  { mode: 'target', label: 'Đặt Tâm vùng', Icon: Crosshair },
+  { mode: 'simulation', label: 'Đặt Điểm mô phỏng', Icon: MapPin },
+  { mode: 'device', label: 'Đặt Vị trí gốc', Icon: LocateFixed },
+] as const
 
 function position(point: Coordinates): [number, number] {
   return [point.latitude, point.longitude]
@@ -31,49 +26,87 @@ type MapViewProps = {
   target: Coordinates | null
   simulation: Coordinates | null
   focus: Coordinates | null
-  onPick: (kind: 'target' | 'simulation' | null, point: Coordinates) => void
+  mode: MapMode
+  onMode: (mode: MapMode) => void
+  onPick: (kind: MapMode, point: Coordinates) => void
 }
 
-function MapInteraction({ focus, onPick }: Pick<MapViewProps, 'focus' | 'onPick'>) {
+function MapInteraction({ focus, mode, onPick }: Pick<MapViewProps, 'focus' | 'mode' | 'onPick'>) {
   const map = useMap()
   useMapEvents({
-    click: ({ latlng }) => onPick(null, { latitude: latlng.lat, longitude: latlng.wrap().lng }),
+    click: ({ latlng }) => onPick(mode, { latitude: latlng.lat, longitude: latlng.wrap().lng }),
   })
 
   useEffect(() => {
-    if (focus) map.setView(position(focus), Math.max(map.getZoom(), 16))
+    if (!focus) return
+    const zoom = Math.max(map.getZoom(), 16)
+    const size = map.getSize()
+    const offset = size.x <= 820 ? [0, size.y * 0.16] as const : [-198, 0] as const
+    const center = map.project(position(focus), zoom).add([offset[0], offset[1]])
+    map.setView(map.unproject(center, zoom), zoom)
   }, [focus, map])
 
   return null
 }
 
-export function MapView({ device, target, simulation, focus, onPick }: MapViewProps) {
-  const initial = focus ?? target ?? simulation ?? device?.point
+function PointMarker({ point, kind, label, children, onPick }: {
+  point: Coordinates
+  kind: MapMode
+  label: string
+  children?: ReactNode
+  onPick?: MapViewProps['onPick']
+}) {
+  const { element, icon } = useMemo(() => {
+    const element = document.createElement('span')
+    return {
+      element,
+      icon: divIcon({
+        html: element, className: `map-marker ${kind}`, iconSize: [34, 34],
+        iconAnchor: [17, 17], popupAnchor: [0, -17],
+      }),
+    }
+  }, [kind])
+  const Icon = mapTools.find((tool) => tool.mode === kind)?.Icon ?? MapPin
+
   return (
-    <MapContainer center={initial ? position(initial) : [0, 0]} zoom={initial ? 16 : 2} scrollWheelZoom={false}>
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-        url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-      <MapInteraction focus={focus} onPick={onPick} />
-      {target && <Circle center={position(target)} radius={GEOFENCE_RADIUS} interactive={false} />}
-      {device && <Marker position={position(device.point)} icon={deviceIcon} title="Điểm thiết bị (Điểm gốc)">
-        <Popup>{device.label}</Popup>
-      </Marker>}
-      {([
-        { kind: 'target', point: target, markerIcon: targetIcon, label: 'Tâm vùng kiểm thử' },
-        { kind: 'simulation', point: simulation, markerIcon: simulationIcon, label: 'Điểm mô phỏng' },
-      ] as const).map(({ kind, point, markerIcon, label }) => point && (
-        <Marker key={kind} position={position(point)} draggable icon={markerIcon} title={label}
-          eventHandlers={{
-            dragend: ({ target: marker }) => {
-              const coordinates = marker.getLatLng().wrap()
-              onPick(kind, { latitude: coordinates.lat, longitude: coordinates.lng })
-            },
-          }}>
-          <Popup>{label}</Popup>
-        </Marker>
-      ))}
-    </MapContainer>
+    <Marker position={position(point)} icon={icon} title={label} alt={label} draggable={Boolean(onPick)}
+      eventHandlers={onPick && {
+        dragend: ({ target: marker }) => {
+          const coordinates = marker.getLatLng().wrap()
+          onPick(kind, { latitude: coordinates.lat, longitude: coordinates.lng })
+        },
+      }}>
+      <Popup>{children ?? label}</Popup>
+      {createPortal(<Icon aria-hidden="true" />, element)}
+    </Marker>
+  )
+}
+
+export function MapView({ device, target, simulation, focus, mode, onMode, onPick }: MapViewProps) {
+  return (
+    <>
+      <MapContainer className="workspace-map" center={[0, 0]} zoom={2} zoomControl={false}>
+        <TileLayer
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>'
+          url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+          subdomains="abcd"
+        />
+        <ZoomControl position="bottomright" />
+        <MapInteraction focus={focus} mode={mode} onPick={onPick} />
+        {target && <Circle center={position(target)} radius={GEOFENCE_RADIUS} interactive={false}
+          pathOptions={{ color: '#2563eb', weight: 2, fillColor: '#60a5fa', fillOpacity: 0.19 }} />}
+        {device && <PointMarker point={device.point} kind="device" label="Vị trí gốc">{device.label}</PointMarker>}
+        {target && <PointMarker point={target} kind="target" label="Tâm vùng kiểm thử" onPick={onPick} />}
+        {simulation && <PointMarker point={simulation} kind="simulation" label="Điểm mô phỏng" onPick={onPick} />}
+      </MapContainer>
+      <div className="map-tools glass" role="group" aria-label="Chế độ đặt điểm trên bản đồ">
+        {mapTools.map(({ mode: value, label, Icon }) => (
+          <button key={value} type="button" aria-pressed={mode === value}
+            onClick={() => onMode(value)}>
+            <Icon aria-hidden="true" /><span>{label}</span>
+          </button>
+        ))}
+      </div>
+    </>
   )
 }
