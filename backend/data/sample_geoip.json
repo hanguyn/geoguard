@@ -1,0 +1,12 @@
+{
+  "device": {
+    "label": "Điểm thiết bị Hà Nội",
+    "latitude": 21.0285,
+    "longitude": 105.8542
+  },
+  "target": {
+    "label": "139 Cao Đạt, Q5, TP.HCM",
+    "latitude": 10.7546,
+    "longitude": 106.6830
+  }
+}
