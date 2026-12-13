@@ -37,13 +37,3 @@ Tìm địa chỉ để đưa ghim đến một kết quả Nominatim. Bạn cũ
 
 Bản đồ nền cần kết nối đến máy chủ ô bản đồ OpenStreetMap. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
 
-## Lộ trình 4 tuần
-
-| Tuần | Nội dung |
-| --- | --- |
-| 1 | Dựng backend, frontend, SQLite và dữ liệu mẫu. |
-| 2 | Hoàn thiện bản đồ, kịch bản mô phỏng và luồng quyền vị trí. |
-| 3 | Hoàn thiện tra địa chỉ, tín hiệu GeoIP và quản lý phiên theo dõi. |
-| 4 | Chạy nghiệm thu, rà soát xử lý lỗi và cập nhật hướng dẫn demo. |
-
-Xem [8 ca kiểm thử nghiệm thu](docs/test_cases.md).
