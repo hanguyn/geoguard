@@ -31,7 +31,11 @@ npm ci
 npm run dev -- --strictPort
 ```
 
-Mở [GeoGuard](http://localhost:5173). Bản đồ nền Leaflet cần kết nối đến máy chủ ô bản đồ OpenStreetMap.
+Mở [GeoGuard](http://localhost:5173). Chọn **Dùng vị trí GPS** nếu muốn dùng vị trí trình duyệt. Mẫu thiết bị mặc định là Hà Nội.
+
+Tìm địa chỉ để đưa ghim đến một kết quả Nominatim. Bạn cũng có thể bấm lên bản đồ, kéo ghim hoặc nhập tọa độ. Chọn **Xác nhận tâm vùng** để cập nhật vòng 100 m và dùng tâm mới khi đánh giá.
+
+Bản đồ nền cần kết nối đến máy chủ ô bản đồ OpenStreetMap. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
 
 ## Lộ trình 4 tuần
 
