@@ -8,6 +8,15 @@ class Coordinates(BaseModel):
     longitude: float = Field(ge=-180, le=180)
 
 
+class SamplePoint(Coordinates):
+    label: str
+
+
+class SampleLocations(BaseModel):
+    hanoi_device: SamplePoint
+    hcm_target: SamplePoint
+
+
 class EvaluationRequest(BaseModel):
     device: Coordinates
     target: Coordinates
