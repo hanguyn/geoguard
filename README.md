@@ -1,6 +1,6 @@
 # GeoGuard
 
-GeoGuard là bản demo đánh giá điểm danh theo vị trí thiết bị, bán kính 100 m và sai số đo. Mẫu gồm điểm thiết bị Hà Nội và điểm đích 139 Cao Đạt, Q5, TP.HCM.
+GeoGuard là bản demo đánh giá điểm danh theo vị trí thiết bị, bán kính 100 m và sai số đo.
 
 ## Kiến trúc
 
@@ -33,13 +33,3 @@ npm run dev -- --strictPort
 
 Mở [GeoGuard](http://localhost:5173). Bản đồ nền Leaflet cần kết nối đến máy chủ ô bản đồ OpenStreetMap.
 
-## Lộ trình 4 tuần
-
-| Tuần | Nội dung |
-| --- | --- |
-| 1 | Dựng backend, frontend, SQLite và dữ liệu mẫu. |
-| 2 | Hoàn thiện bản đồ, kịch bản mô phỏng và luồng quyền vị trí. |
-| 3 | Hoàn thiện tra địa chỉ, tín hiệu GeoIP và quản lý phiên theo dõi. |
-| 4 | Chạy nghiệm thu, rà soát xử lý lỗi và cập nhật hướng dẫn demo. |
-
-Xem [8 ca kiểm thử nghiệm thu](docs/test_cases.md).
