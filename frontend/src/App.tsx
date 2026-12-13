@@ -9,22 +9,23 @@ import { MapView } from './components/MapView'
 import type { MapMode } from './components/MapView'
 import { ResultTable } from './components/ResultTable'
 import { API } from './location'
-import type { Coordinates, EvaluationResult, SimulationStatus } from './types'
+import type { BrowserPosition, Coordinates, SimulationStatus } from './types'
 import './App.css'
 
 export default function App() {
   const [device, setDevice] = useState<DevicePoint | null>(null)
-  const [real, setReal] = useState<Coordinates | null>(null)
+  const [real, setReal] = useState<BrowserPosition | null>(null)
   const [target, setTarget] = useState<Coordinates | null>(null)
   const [simulation, setSimulation] = useState<Coordinates | null>(null)
   const [focus, setFocus] = useState<Coordinates | null>(null)
   const [mapMode, setMapMode] = useState<MapMode>('target')
   const [accuracy, setAccuracy] = useState('10')
+  const [profile, setProfile] = useState('none')
   const [status, setStatus] = useState<SimulationStatus | null>(null)
   const [action, setAction] = useState<'start' | 'stop' | null>(null)
   const [syncError, setSyncError] = useState('')
   const [actionError, setActionError] = useState('')
-  const [results, setResults] = useState<EvaluationResult[]>([])
+  const [resultsRevision, setResultsRevision] = useState(0)
   const mutation = useRef({ version: 0, pending: false })
   const selectDevice = useCallback((value: DevicePoint) => {
     setDevice(value)
@@ -85,8 +86,8 @@ export default function App() {
   }
 
   const active = action === 'stop' || status?.active === true
-  const effective = action === 'stop' ? real : status?.active ? status.coordinates : status ? real : null
-  const source = effective ? (action !== 'stop' && status?.active ? 'Mô phỏng' : 'Thiết bị thật') : null
+  const sessionId = action === 'stop' ? null : status?.session_id ?? null
+  const effective = sessionId ? status?.coordinates ?? null : status ? real?.coordinates ?? null : null
 
   return (
     <main className="workspace" aria-label="GeoGuard">
@@ -100,13 +101,11 @@ export default function App() {
           <>
             <PointEditor kind="simulation" point={simulation}
               onSelect={(point) => selectPoint('simulation', point, true)} />
-            <AttendanceDemo key={JSON.stringify([status?.session_id, target, effective, source])}
-              device={effective} target={target} source={source} accuracy={accuracy} onAccuracy={setAccuracy}
-              onResult={(result) => setResults((current) => [result, ...current])} />
-            {results.length > 0 && <details className="panel-card result-history">
-              <summary>Lịch sử đánh giá ({results.length})</summary>
-              <ResultTable results={results} />
-            </details>}
+            <AttendanceDemo key={JSON.stringify([sessionId, target, effective, real?.observedAt])}
+              device={effective} real={real} sessionId={sessionId} target={target}
+              accuracy={accuracy} onAccuracy={setAccuracy} profile={profile} onProfile={setProfile}
+              busy={action !== null} onResult={() => setResultsRevision((current) => current + 1)} />
+            <ResultTable revision={resultsRevision} />
           </>,
         ]} />
     </main>

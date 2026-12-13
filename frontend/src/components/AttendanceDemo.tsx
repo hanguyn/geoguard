@@ -3,44 +3,73 @@ import axios from 'axios'
 import { ClipboardCheck } from 'lucide-react'
 import { latLng } from 'leaflet'
 import { API, formatPoint, GEOFENCE_RADIUS } from '../location'
-import type { Coordinates, EvaluationResult } from '../types'
+import type { BrowserPosition, Coordinates, EvaluationResult, GeoIPProfile } from '../types'
+import './verification.css'
 
 type AttendanceDemoProps = {
   device: Coordinates | null
+  real: BrowserPosition | null
+  sessionId: string | null
   target: Coordinates | null
-  source: string | null
   accuracy: string
   onAccuracy: (value: string) => void
-  onResult: (result: EvaluationResult) => void
+  profile: string
+  onProfile: (value: string) => void
+  busy: boolean
+  onResult: () => void
 }
 
-export function AttendanceDemo({ device, target, source, accuracy, onAccuracy, onResult }: AttendanceDemoProps) {
+const disabledGeoIP = { id: 'none', label: 'Không dùng GeoIP' }
+
+export function AttendanceDemo({
+  device, real, sessionId, target, accuracy, onAccuracy, profile, onProfile, busy, onResult,
+}: AttendanceDemoProps) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const [result, setResult] = useState<{ accuracy: string; evaluation: EvaluationResult } | null>(null)
+  const [profileError, setProfileError] = useState(false)
+  const [profiles, setProfiles] = useState<GeoIPProfile[]>([disabledGeoIP])
+  const [result, setResult] = useState<{
+    accuracy: string; profile: string; evaluation: EvaluationResult
+  } | null>(null)
   const request = useRef<AbortController | null>(null)
 
+  useEffect(() => {
+    const controller = new AbortController()
+    axios.get<GeoIPProfile[]>(`${API}/api/geoip/profiles`, {
+      timeout: 5000, signal: controller.signal,
+    }).then(({ data }) => setProfiles(data)).catch(() => {
+      if (!controller.signal.aborted) setProfileError(true)
+    })
+    return () => controller.abort()
+  }, [])
   useEffect(() => () => request.current?.abort(), [])
 
   async function evaluate(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!device || !target || pending) return
+    if (!device || !target || busy || pending) return
     const controller = new AbortController()
     request.current = controller
     setPending(true)
     setError('')
+    setResult(null)
     try {
-      const { data } = await axios.post<EvaluationResult>(`${API}/evaluate`, {
-        device,
+      const { data } = await axios.post<EvaluationResult>(`${API}/api/verify`, {
         target,
-        accuracy_m: Number(accuracy),
+        ...(sessionId ? { session_id: sessionId } : {
+          device: real?.coordinates,
+          observed_at: real ? new Date(real.observedAt).toISOString() : undefined,
+        }),
+        accuracy_m: accuracy.trim() ? Number(accuracy) : null,
+        geoip_profile_id: profile,
       }, { timeout: 5000, signal: controller.signal })
       if (!controller.signal.aborted) {
-        setResult({ accuracy, evaluation: data })
-        onResult(data)
+        setResult({ accuracy, profile, evaluation: data })
+        onResult()
       }
-    } catch {
-      if (!controller.signal.aborted) setError('Không thể đánh giá vị trí. Hãy kiểm tra kết nối đến backend.')
+    } catch (failure) {
+      if (controller.signal.aborted) return
+      const detail = axios.isAxiosError(failure) ? failure.response?.data?.detail : undefined
+      setError(typeof detail === 'string' ? detail : 'Không thể đánh giá vị trí. Hãy kiểm tra kết nối backend.')
     } finally {
       if (!controller.signal.aborted) setPending(false)
     }
@@ -49,6 +78,7 @@ export function AttendanceDemo({ device, target, source, accuracy, onAccuracy, o
   const distance = device && target
     ? latLng(device.latitude, device.longitude).distanceTo(latLng(target.latitude, target.longitude))
     : null
+  const current = !busy && result?.accuracy === accuracy && result.profile === profile ? result.evaluation : null
 
   return (
     <section className="panel-card" aria-labelledby="attendance-title">
@@ -62,23 +92,35 @@ export function AttendanceDemo({ device, target, source, accuracy, onAccuracy, o
         <dt>Tọa độ nhận được</dt>
         <dd>{device ? formatPoint(device) : 'Đang chờ vị trí mới...'}</dd>
         <dt>Nguồn dữ liệu</dt>
-        <dd>{source ?? 'Chưa có'}</dd>
+        <dd>{device ? sessionId ? 'Mô phỏng' : 'Thiết bị thật' : 'Chưa có'}</dd>
         <dt>Khoảng cách đến tâm vùng</dt>
         <dd>{distance === null ? 'Chưa tính được' : `${distance.toFixed(1)} m`}</dd>
       </dl>
-      <form className="accuracy-row" onSubmit={evaluate}>
+      <form className="verify-form" onSubmit={evaluate}>
         <label>
           Sai số ước tính a (m)
-          <input type="number" required min="0" step="any" value={accuracy}
+          <input type="number" min="0" step="any" value={accuracy} aria-describedby="accuracy-hint"
             onChange={(event) => onAccuracy(event.target.value)} />
         </label>
-        <button className="button primary" type="submit" disabled={pending || !device || !target}>
-          {pending ? 'Đang đánh giá…' : 'Đánh giá'}
+        <p id="accuracy-hint" className="hint">Sai số giả định. Có thể để trống để thử trường hợp thiếu sai số.</p>
+        <label>
+          GeoIP mẫu
+          <select value={profile} onChange={(event) => onProfile(event.target.value)}>
+            {profiles.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        {profileError && <p className="notice" role="alert">Không tải được danh sách hồ sơ GeoIP mẫu.</p>}
+        <button className="button primary" type="submit" disabled={pending || busy || !device || !target}>
+          {pending ? 'Đang đánh giá…' : 'Thực hiện điểm danh / Đánh giá'}
         </button>
       </form>
-      {result && result.accuracy === accuracy && <p className="evaluation-status" role="status">
-        {result.evaluation.status}
-      </p>}
+      {current && <>
+        <div className="verification-result" data-status={current.status} role="status">
+          <strong>{current.status}</strong>
+          <p>{current.reason}</p>
+        </div>
+        {current.geoip_warning && <p className="geoip-warning" role="status">{current.geoip_warning}</p>}
+      </>}
       {error && <p className="notice" role="alert">{error}</p>}
     </section>
   )

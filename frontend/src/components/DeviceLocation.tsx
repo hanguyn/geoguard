@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { LocateFixed, Navigation } from 'lucide-react'
-import type { CoordinateInput } from '../types'
-import type { Coordinates } from '../types'
+import type { BrowserPosition, CoordinateInput, Coordinates } from '../types'
 import { coordinateInput, formatPoint, readCoordinates } from '../location'
 import { CoordinateFields } from './CoordinateFields'
 
@@ -16,7 +15,7 @@ export type DevicePoint = { point: Coordinates; label: string }
 export function DeviceLocation({ device, onDevice, onReal }: {
   device: DevicePoint | null
   onDevice: (device: DevicePoint) => void
-  onReal: (point: Coordinates | null) => void
+  onReal: (point: BrowserPosition | null) => void
 }) {
   const [request, setRequest] = useState(0)
   const [pending, setPending] = useState(true)
@@ -35,10 +34,10 @@ export function DeviceLocation({ device, onDevice, onReal }: {
     if (!navigator.geolocation) {
       queueMicrotask(() => fail('Trình duyệt không thể truy cập vị trí. Hãy nhập tọa độ hoặc chọn dữ liệu mẫu.'))
     } else {
-      navigator.geolocation.getCurrentPosition(({ coords }) => {
+      navigator.geolocation.getCurrentPosition(({ coords, timestamp }) => {
         if (cancelled) return
         const point = { latitude: coords.latitude, longitude: coords.longitude }
-        onReal(point)
+        onReal({ coordinates: point, observedAt: timestamp })
         onDevice({ point, label: 'Vị trí thực tế từ trình duyệt' })
         setPending(false)
       }, (failure) => {

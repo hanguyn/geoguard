@@ -12,10 +12,14 @@ class TestRun(Base):
     created_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.now(timezone.utc)
     )
-    device_latitude: Mapped[float]
-    device_longitude: Mapped[float]
-    target_latitude: Mapped[float]
-    target_longitude: Mapped[float]
-    accuracy_m: Mapped[float]
+    # Kept for existing records. New evaluations store only the summary.
+    device_latitude: Mapped[float | None]
+    device_longitude: Mapped[float | None]
+    target_latitude: Mapped[float | None]
+    target_longitude: Mapped[float | None]
+    accuracy_m: Mapped[float | None]
     distance_m: Mapped[float]
     status: Mapped[str]
+    source_label: Mapped[str]
+    geoip_warning: Mapped[str | None]
+    reason: Mapped[str]

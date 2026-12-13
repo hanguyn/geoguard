@@ -1,6 +1,10 @@
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
+
+GeofenceStatus = Literal["Trong vùng", "Ngoài vùng", "Cần xác minh"]
 
 
 class Coordinates(BaseModel):
@@ -17,6 +21,15 @@ class SampleLocations(BaseModel):
     hcm_target: SamplePoint
 
 
+class GeoIPProfileOption(BaseModel):
+    id: str
+    label: str
+
+
+class GeoIPProfile(GeoIPProfileOption):
+    coordinates: Coordinates | None
+
+
 class EvaluationRequest(BaseModel):
     device: Coordinates
     target: Coordinates
@@ -26,4 +39,22 @@ class EvaluationRequest(BaseModel):
 class EvaluationResult(BaseModel):
     distance_m: float
     radius_m: float
-    status: Literal["Trong vùng", "Ngoài vùng", "Cần xác minh"]
+    status: GeofenceStatus
+
+
+class VerifyRequest(BaseModel):
+    target: Coordinates
+    device: Coordinates | None = None
+    observed_at: AwareDatetime | None = None
+    session_id: UUID | None = None
+    accuracy_m: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    geoip_profile_id: str = "none"
+
+
+class TestRunResult(EvaluationResult):
+    id: int
+    created_at: datetime
+    source_label: str
+    accuracy_m: float | None
+    reason: str
+    geoip_warning: str | None

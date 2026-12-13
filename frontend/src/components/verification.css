@@ -1,0 +1,22 @@
+.verify-form { display: grid; gap: 8px; }
+.verify-form .hint { margin: -4px 0 0; }
+.verification-result, .geoip-warning {
+  margin: 8px 0 0;
+  padding: 7px 9px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+}
+.verification-result p { margin: 3px 0 0; }
+.verification-result[data-status='Trong vùng'] { color: #166534; background: #f0fdf4; }
+.verification-result[data-status='Ngoài vùng'] { color: #991b1b; background: #fef2f2; }
+.verification-result[data-status='Cần xác minh'] { color: #854d0e; background: #fffbeb; }
+.geoip-warning { color: #684393; background: #faf5ff; }
+.history-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.history-actions a { text-decoration: none; }
+.history-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.history-list li { padding: 8px 0; border-top: 1px solid var(--line); }
+.history-list li > p:not(.geoip-warning) { margin: 4px 0 0; }
+.history-heading { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: 8px; }
+.history-heading time { color: var(--text-muted); }

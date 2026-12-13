@@ -8,5 +8,18 @@
     "label": "Địa điểm thử nghiệm - 139 Cao Đạt, Q5",
     "latitude": 10.7546,
     "longitude": 106.6830
-  }
+  },
+  "geoip_profiles": [
+    { "id": "none", "label": "Không dùng GeoIP", "coordinates": null },
+    {
+      "id": "hanoi-vnpt",
+      "label": "GeoIP Mẫu - Hà Nội (ASN VNPT)",
+      "coordinates": { "latitude": 21.0285, "longitude": 105.8542 }
+    },
+    {
+      "id": "hcm-viettel",
+      "label": "GeoIP Mẫu - TP.HCM (ASN Viettel)",
+      "coordinates": { "latitude": 10.7546, "longitude": 106.6830 }
+    }
+  ]
 }
