@@ -1,20 +1,20 @@
 import { useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { Activity, Crosshair, LocateFixed, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
+import { Activity, History, LocateFixed, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
 
 const tabs = [
+  { label: 'Kiểm thử', Icon: Activity },
   { label: 'Vị trí gốc', Icon: LocateFixed },
-  { label: 'Vùng kiểm thử', Icon: Crosshair },
-  { label: 'Mô phỏng & Điểm danh', Icon: Activity },
+  { label: 'Lịch sử', Icon: History },
 ]
 
 export function GeoSimulator({ panels, active, ready, action, canStart, onAction, error }: {
   panels: [ReactNode, ReactNode, ReactNode]
   active: boolean
   ready: boolean
-  action: 'start' | 'stop' | null
+  action: 'start' | 'stop' | 'verify' | 'run' | null
   canStart: boolean
-  onAction: (action: 'start' | 'stop') => void
+  onAction: (action: 'run' | 'stop') => void
   error: string
 }) {
   const [tab, setTab] = useState(0)
@@ -32,10 +32,8 @@ export function GeoSimulator({ panels, active, ready, action, canStart, onAction
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const destinations: Record<string, number> = {
-      ArrowRight: (index + 1) % tabs.length,
-      ArrowLeft: (index + tabs.length - 1) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1,
+      ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      Home: 0, End: tabs.length - 1,
     }
     const next = destinations[event.key]
     if (next === undefined) return
@@ -44,11 +42,17 @@ export function GeoSimulator({ panels, active, ready, action, canStart, onAction
     document.getElementById(`${id}-tab-${next}`)?.focus()
   }
 
+  function run() {
+    setCollapsed(false)
+    selectTab(0)
+    onAction('run')
+  }
+
   return (
     <aside className="simulator glass" aria-label="Bảng điều khiển GeoGuard">
       <header className="simulator-header">
         <span className="brand-icon"><ShieldCheck aria-hidden="true" /></span>
-        <h1>GeoGuard</h1>
+        <div><h1>GeoGuard</h1><p className="brand-subtitle">Kiểm thử điểm danh theo vị trí</p></div>
         <button type="button" className="icon-button" aria-label={toggleLabel} title={toggleLabel}
           aria-controls={`${id}-controls`} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
           <ToggleIcon aria-hidden="true" />
@@ -68,9 +72,7 @@ export function GeoSimulator({ panels, active, ready, action, canStart, onAction
         <div className="simulator-scroll" ref={scroll}>
           {panels.map((panel, index) => (
             <div className="tab-panel" key={tabs[index].label} role="tabpanel"
-              id={`${id}-panel-${index}`} aria-labelledby={`${id}-tab-${index}`} hidden={tab !== index}>
-              {panel}
-            </div>
+              id={`${id}-panel-${index}`} aria-labelledby={`${id}-tab-${index}`} hidden={tab !== index}>{panel}</div>
           ))}
         </div>
       </div>
@@ -79,15 +81,16 @@ export function GeoSimulator({ panels, active, ready, action, canStart, onAction
         <div className="session-line">
           <span>Phiên mô phỏng</span>
           <span className="session-badge" data-active={active} role="status">
-            {action === 'stop' ? 'Đang dừng…' : action === 'start' ? 'Đang bắt đầu…'
-              : !ready ? 'Chưa đồng bộ' : active ? 'Đang mô phỏng' : 'Đã dừng'}
+            {action === 'stop' ? 'Đang dừng…' : action === 'start' || action === 'run' ? 'Đang chạy…'
+              : action === 'verify' ? 'Đang đánh giá…' : !ready ? 'Chưa đồng bộ' : active ? 'Đang mô phỏng' : 'Đã dừng'}
           </span>
         </div>
+        {!canStart && <p className="footer-hint">Chọn tâm vùng và điểm mô phỏng để chạy một ca.</p>}
         <div className="session-actions">
-          <button type="button" className="button primary" disabled={!ready || active || !canStart || action !== null}
-            onClick={() => onAction('start')}><Play aria-hidden="true" />Bắt đầu mô phỏng</button>
+          <button type="button" className="button primary" disabled={!ready || !canStart || action !== null}
+            onClick={run}><Play aria-hidden="true" />Chạy &amp; đánh giá</button>
           <button type="button" className="button secondary stop-button" disabled={!active || action !== null}
-            onClick={() => onAction('stop')}><Square aria-hidden="true" />Dừng mô phỏng</button>
+            onClick={() => onAction('stop')}><Square aria-hidden="true" />Dừng</button>
         </div>
       </footer>
     </aside>

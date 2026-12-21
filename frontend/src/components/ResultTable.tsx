@@ -9,7 +9,7 @@ const meters = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
 const time = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'medium' })
 
 export function ResultTable({ revision }: { revision: number }) {
-  const [open, setOpen] = useState(false)
+
   const [reload, setReload] = useState(0)
   const [results, setResults] = useState<EvaluationResult[] | null>(null)
   const [error, setError] = useState('')
@@ -17,7 +17,7 @@ export function ResultTable({ revision }: { revision: number }) {
   const [clearing, setClearing] = useState(false)
 
   useEffect(() => {
-    if (!open || clearing) return
+    if (clearing) return
     const controller = new AbortController()
     axios.get<EvaluationResult[]>(`${API}/api/results`, {
       timeout: 5000, signal: controller.signal,
@@ -28,7 +28,7 @@ export function ResultTable({ revision }: { revision: number }) {
       if (!controller.signal.aborted) setError('Không tải được lịch sử đánh giá.')
     })
     return () => controller.abort()
-  }, [open, revision, reload, clearing])
+  }, [revision, reload, clearing])
 
   async function clearHistory() {
     if (clearing || !window.confirm('Xóa vĩnh viễn toàn bộ lịch sử đánh giá GeoGuard?')) return
@@ -45,8 +45,8 @@ export function ResultTable({ revision }: { revision: number }) {
   }
 
   return (
-    <details className="panel-card result-history" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Bảng kết quả &amp; Xuất CSV</summary>
+    <section className="panel-card result-history">
+      <h2>Bảng kết quả &amp; Xuất CSV</h2>
       <div className="history-actions">
         <a className="button secondary" href={`${API}/api/results/export-csv`} download="geoguard-results.csv">
           <Download aria-hidden="true" />Xuất CSV
@@ -81,6 +81,6 @@ export function ResultTable({ revision }: { revision: number }) {
           ))}
         </ol>
       )}
-    </details>
+    </section>
   )
 }

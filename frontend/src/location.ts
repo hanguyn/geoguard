@@ -1,6 +1,6 @@
 import type { Coordinates, CoordinateInput } from './types'
 
-export const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+export const API = import.meta.env.VITE_API_URL?.replace(/\/+$/, '') || ''
 export const GEOFENCE_RADIUS = 100
 
 export function coordinateInput(point?: Coordinates | null): CoordinateInput {

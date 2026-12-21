@@ -33,11 +33,30 @@ npm run dev -- --strictPort
 
 Mở [GeoGuard](http://localhost:5173) và trả lời yêu cầu quyền vị trí. Nếu không lấy được GPS, bạn có thể nhập tọa độ thiết bị hoặc chọn một mẫu có nhãn.
 
-Chọn tâm ở tab **Vùng kiểm thử** và điểm mô phỏng ở tab **Mô phỏng & Điểm danh** bằng tìm địa chỉ, bản đồ hoặc nhập tọa độ. Thanh công cụ trên bản đồ cho phép chọn loại điểm cần đặt. Bấm **Bắt đầu mô phỏng** ở chân sidebar, rồi xem nguồn tọa độ và khoảng cách trong thẻ **Điểm danh thử nghiệm**. Khi dừng phiên, trang dùng vị trí thực tế từ trình duyệt nếu có, hoặc hiển thị **Đang chờ vị trí mới...**.
+Trên tab **Kiểm thử**, chọn tâm vùng bằng bản đồ, vị trí gốc hoặc nút **Tâm mẫu TP.HCM**. Chọn một ca mô phỏng 30 m, 95 m hoặc 180 m tính từ tâm, hoặc đặt điểm tùy ý. Chỉnh a và GeoIP nếu cần rồi bấm **Chạy & đánh giá** ở chân sidebar. Nút này tạo phiên mới và lưu kết quả trong một thao tác.
+
+Để thử TTL, chọn **Chỉ bắt đầu phiên**, chờ trên 60 giây rồi chọn **Chỉ đánh giá vị trí hiện tại**. Để thử thiếu a, để trống ô sai số trước khi chạy. Tab **Lịch sử** hiển thị các kết quả và xuất CSV. Khi dừng phiên, trang dùng vị trí trình duyệt nếu có, hoặc hiển thị **Đang chờ vị trí mới...**.
 
 API phiên mô phỏng cung cấp `POST /api/simulation/start`, `POST /api/simulation/stop` và `GET /api/simulation/status`. Backend chạy một phiên demo chung trong bộ nhớ của một tiến trình. Phiên kết thúc khi tiến trình khởi động lại. Tọa độ GPS dùng để hiển thị khi chờ phiên được lấy trực tiếp từ trình duyệt.
 
-Bản đồ nền cần kết nối đến máy chủ ô bản đồ CARTO Positron. API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
+Bản đồ mặc định dùng OpenStreetMap. Để dùng CARTO Positron, đặt `VITE_CARTO_BASEMAP_KEY` trong `frontend/.env.local` rồi khởi động lại Vite. Dùng khóa dành cho trình duyệt vì khóa sẽ xuất hiện trong các yêu cầu tile.
+
+Vite chuyển tiếp API tới `http://127.0.0.1:8000`. Nếu chạy backend từ cùng checkout trên cổng khác, đặt `GEOGUARD_BACKEND_URL` trong `frontend/.env.local`. Khi triển khai bản build tĩnh, chuyển tiếp `/api` và `/evaluate` cùng origin hoặc đặt `VITE_API_URL` tới địa chỉ backend trước khi build.
+
+API cung cấp mẫu qua `GET /api/samples` và tra địa chỉ Việt Nam qua `GET /api/geocode?q=...`.
+
+## Chạy bằng Docker
+
+Từ thư mục gốc, chạy:
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Mở [GeoGuard Docker](http://localhost:8080). Nginx phục vụ frontend và chuyển tiếp API đến FastAPI trong mạng nội bộ Compose. Dữ liệu SQLite nằm ở `.docker-data/geoguard.db`; thư mục này được giữ qua lần build và restart.
+
+Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQLite của `backend/geoguard.db` sang `.docker-data/geoguard.db` khi chưa có dữ liệu Docker. Không ghi đè cơ sở dữ liệu Docker đã tồn tại.
 
 ## Lộ trình 4 tuần
 
@@ -45,7 +64,7 @@ Bản đồ nền cần kết nối đến máy chủ ô bản đồ CARTO Posit
 | --- | --- |
 | 1 | Dựng backend, frontend, SQLite và dữ liệu mẫu. |
 | 2 | Hoàn thiện chọn vị trí, vòng đời phiên mô phỏng và trang điểm danh thử nghiệm. |
-| 3 | Hoàn thiện tra địa chỉ và tín hiệu GeoIP. |
+| 3 | Haversine, vùng 100 m, TTL 60 giây, GeoIP mẫu, lịch sử SQLite và CSV. |
 | 4 | Chạy nghiệm thu, rà soát xử lý lỗi và cập nhật hướng dẫn demo. |
 
 Xem [8 ca kiểm thử nghiệm thu](docs/test_cases.md).

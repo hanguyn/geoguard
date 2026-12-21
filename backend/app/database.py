@@ -1,10 +1,12 @@
+from os import environ
 from pathlib import Path
 
 from sqlalchemy import URL, create_engine, inspect
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
-DB_PATH = Path(__file__).resolve().parents[1] / "geoguard.db"
+DB_PATH = Path(environ.get("GEOGUARD_DB_PATH", Path(__file__).resolve().parents[1] / "geoguard.db"))
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 engine = create_engine(URL.create("sqlite", database=str(DB_PATH)))
 SessionLocal = sessionmaker(bind=engine)
 

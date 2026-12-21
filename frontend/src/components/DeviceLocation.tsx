@@ -14,7 +14,7 @@ export type DevicePoint = { point: Coordinates; label: string }
 
 export function DeviceLocation({ device, onDevice, onReal }: {
   device: DevicePoint | null
-  onDevice: (device: DevicePoint) => void
+  onDevice: (device: DevicePoint, explicit?: boolean) => void
   onReal: (point: BrowserPosition | null) => void
 }) {
   const [request, setRequest] = useState(0)
@@ -31,20 +31,37 @@ export function DeviceLocation({ device, onDevice, onReal }: {
       setPending(false)
       setError(message)
     }
-    if (!navigator.geolocation) {
+    const geolocation = navigator.geolocation
+    if (!geolocation) {
       queueMicrotask(() => fail('Trình duyệt không thể truy cập vị trí. Hãy nhập tọa độ hoặc chọn dữ liệu mẫu.'))
     } else {
-      navigator.geolocation.getCurrentPosition(({ coords, timestamp }) => {
+      function receive({ coords, timestamp }: GeolocationPosition) {
         if (cancelled) return
         const point = { latitude: coords.latitude, longitude: coords.longitude }
         onReal({ coordinates: point, observedAt: timestamp })
-        onDevice({ point, label: 'Vị trí thực tế từ trình duyệt' })
+        onDevice({ point, label: 'Vị trí thực tế từ trình duyệt' }, request > 0)
         setPending(false)
-      }, (failure) => {
-        const reason = failure.code === failure.PERMISSION_DENIED
-          ? 'Quyền truy cập vị trí bị từ chối.' : 'Không lấy được vị trí GPS.'
-        fail(`${reason} Hãy nhập tọa độ hoặc chọn dữ liệu mẫu.`)
-      }, { timeout: 8000, maximumAge: 0 })
+      }
+
+      function locate(retry = false) {
+        geolocation.getCurrentPosition(receive, (failure) => {
+          if (cancelled) return
+          if (failure.code === failure.PERMISSION_DENIED) {
+            fail('Quyền vị trí bị từ chối. Hãy cho phép Vị trí cho localhost trong trình duyệt, rồi thử lại.')
+            return
+          }
+          if (!retry && (failure.code === failure.TIMEOUT || failure.code === failure.POSITION_UNAVAILABLE)) {
+            locate(true)
+            return
+          }
+          const reason = failure.code === failure.TIMEOUT
+            ? 'Trình duyệt chờ quá lâu để lấy vị trí.'
+            : 'Trình duyệt hiện không xác định được vị trí.'
+          fail(`${reason} Bạn có thể thử lại, nhập tọa độ hoặc chọn dữ liệu mẫu.`)
+        }, { timeout: retry ? 20000 : 10000, maximumAge: 60000 })
+      }
+
+      locate()
     }
     return () => { cancelled = true }
   }, [request, onDevice, onReal])
