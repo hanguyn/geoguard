@@ -4,7 +4,7 @@ export type CoordinateInput = Record<keyof Coordinates, string>
 
 export type BrowserPosition = { coordinates: Coordinates; observedAt: number }
 
-export type GeoIPProfile = { id: string; label: string }
+export type GeoIPProfile = { id: string; label: string; coordinates: Coordinates | null }
 
 export type EvaluationResult = {
   id: number

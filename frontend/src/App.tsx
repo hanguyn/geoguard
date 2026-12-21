@@ -1,24 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { AttendanceDemo } from './components/AttendanceDemo'
+import { Dashboard } from './components/Dashboard'
+import { DemoPanel } from './components/DemoPanel'
+import type { DemoProgress } from './components/DemoPanel'
 import { DeviceLocation } from './components/DeviceLocation'
 import type { DevicePoint } from './components/DeviceLocation'
 import { GeoSimulator } from './components/GeoSimulator'
 import { ScenarioSetup } from './components/ScenarioSetup'
+import { LocationComparison } from './components/LocationComparison'
 import { MapView } from './components/MapView'
 import type { MapMode, PointMode } from './components/MapView'
 import { ResultTable } from './components/ResultTable'
+import type { DemoConfiguration, DemoScenario } from './demoCases'
 import { API } from './location'
-import type { BrowserPosition, Coordinates, EvaluationResult, SimulationStatus } from './types'
+import type { BrowserPosition, Coordinates, EvaluationResult, GeoIPProfile, SimulationStatus } from './types'
 import './App.css'
 
 type Action = 'start' | 'stop' | 'verify' | 'run'
+const disabledGeoIP: GeoIPProfile = { id: 'none', label: 'Không dùng GeoIP', coordinates: null }
 
 function resultKey(target: Coordinates | null, session: string | null, real: BrowserPosition | null, accuracy: string, profile: string) {
   return JSON.stringify([target, session, session ? null : real, accuracy, profile])
 }
 
 export default function App() {
+  const [tab, setTab] = useState(0)
   const [device, setDevice] = useState<DevicePoint | null>(null)
   const [real, setReal] = useState<BrowserPosition | null>(null)
   const [target, setTarget] = useState<Coordinates | null>(null)
@@ -27,11 +34,14 @@ export default function App() {
   const [mapMode, setMapMode] = useState<MapMode>('browse')
   const [accuracy, setAccuracy] = useState('10')
   const [profile, setProfile] = useState('none')
+  const [profiles, setProfiles] = useState<GeoIPProfile[]>([disabledGeoIP])
+  const [profileError, setProfileError] = useState(false)
   const [status, setStatus] = useState<SimulationStatus | null>(null)
   const [action, setAction] = useState<Action | null>(null)
   const [syncError, setSyncError] = useState('')
   const [actionError, setActionError] = useState('')
   const [result, setResult] = useState<{ key: string; value: EvaluationResult } | null>(null)
+  const [demoProgress, setDemoProgress] = useState<DemoProgress | null>(null)
   const [resultsRevision, setResultsRevision] = useState(0)
   const mutation = useRef({ version: 0, pending: false })
   const userSelectedOrigin = useRef(false)
@@ -72,6 +82,27 @@ export default function App() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function loadProfiles() {
+      try {
+        const { data } = await axios.get<GeoIPProfile[]>(`${API}/api/geoip/profiles`, {
+          timeout: 5000, signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        setProfiles(data)
+        setProfileError(false)
+      } catch {
+        if (controller.signal.aborted) return
+        setProfileError(true)
+        timer = setTimeout(loadProfiles, 5000)
+      }
+    }
+    void loadProfiles()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [])
+
   function selectPoint(kind: PointMode, point: Coordinates, recenter = false) {
     if (kind === 'target') setTarget(point)
     else if (kind === 'simulation') setSimulation(point)
@@ -83,14 +114,18 @@ export default function App() {
     if (recenter) setFocus(point)
   }
 
-  async function execute(next: Action) {
-    if (mutation.current.pending || !status) return
-    if ((next === 'start' || next === 'run') && !simulation) return
-    if ((next === 'verify' || next === 'run') && !target) return
-    if ((next === 'verify' || next === 'run') && accuracy.trim() &&
-        (!Number.isFinite(Number(accuracy)) || Number(accuracy) < 0)) {
+  async function execute(next: Action, configuration?: DemoConfiguration) {
+    if (mutation.current.pending || !status) return null
+    const runTarget = configuration?.target ?? target
+    const runPoint = configuration?.simulation ?? simulation
+    const runAccuracy = configuration?.accuracy ?? accuracy
+    const runProfile = configuration?.profile ?? profile
+    if ((next === 'start' || next === 'run') && !runPoint) return null
+    if ((next === 'verify' || next === 'run') && !runTarget) return null
+    if ((next === 'verify' || next === 'run') && runAccuracy.trim() &&
+        (!Number.isFinite(Number(runAccuracy)) || Number(runAccuracy) < 0)) {
       setActionError('Sai số phải là số không âm hoặc để trống.')
-      return
+      return null
     }
     mutation.current = { version: mutation.current.version + 1, pending: true }
     setAction(next)
@@ -101,45 +136,83 @@ export default function App() {
       if (next === 'start' || next === 'run' || next === 'stop') {
         const operation = next === 'stop' ? 'stop' : 'start'
         const { data } = await axios.post<SimulationStatus>(
-          `${API}/api/simulation/${operation}`, operation === 'start' ? simulation : undefined, { timeout: 5000 },
+          `${API}/api/simulation/${operation}`, operation === 'start' ? runPoint : undefined, { timeout: 5000 },
         )
         session = data
         setStatus(data)
         setSyncError('')
       }
+      let evaluation: EvaluationResult | null = null
       if (next === 'verify' || next === 'run') {
         const sessionId = session.session_id
         const { data } = await axios.post<EvaluationResult>(`${API}/api/verify`, {
-          target,
+          target: runTarget,
           ...(sessionId ? { session_id: sessionId } : {
             device: real?.coordinates,
             observed_at: real ? new Date(real.observedAt).toISOString() : undefined,
           }),
-          accuracy_m: accuracy.trim() ? Number(accuracy) : null,
-          geoip_profile_id: profile,
+          accuracy_m: runAccuracy.trim() ? Number(runAccuracy) : null,
+          geoip_profile_id: runProfile,
         }, { timeout: 5000 })
-        setResult({ key: resultKey(target, sessionId, real, accuracy, profile), value: data })
+        evaluation = data
+        setResult({ key: resultKey(runTarget, sessionId, real, runAccuracy, runProfile), value: data })
         setResultsRevision((current) => current + 1)
       }
+      return { session, evaluation }
     } catch (error) {
       const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined
       setActionError(typeof detail === 'string' ? detail : 'Thao tác thất bại. Hãy kiểm tra kết nối và thử lại.')
+      return null
     } finally {
       mutation.current.pending = false
       setAction(null)
     }
   }
 
+  function loadDemo(configuration: DemoConfiguration) {
+    setTarget(configuration.target)
+    setSimulation(configuration.simulation)
+    setAccuracy(configuration.accuracy)
+    setProfile(configuration.profile)
+    setMapMode('browse')
+    setFocus(configuration.target)
+  }
+
+  async function runDemo(scenario: DemoScenario) {
+    if (mutation.current.pending || !status) return
+    loadDemo(scenario.configuration)
+    setDemoProgress(null)
+    const outcome = await execute(scenario.kind === 'run' ? 'run' : 'start', scenario.configuration)
+    if (outcome) setDemoProgress({
+      caseId: scenario.id, sessionId: outcome.session.session_id, result: outcome.evaluation,
+    })
+  }
+
+  async function continueDemo(scenario: DemoScenario) {
+    if (!demoProgress?.sessionId || status?.session_id !== demoProgress.sessionId ||
+        scenario.id !== demoProgress.caseId || mutation.current.pending) return
+    if (scenario.kind === 'ttl' && (!status.started_at || Date.now() - Date.parse(status.started_at) <= 60000)) return
+    loadDemo(scenario.configuration)
+    const outcome = await execute(scenario.kind === 'stop' ? 'stop' : 'verify', scenario.configuration)
+    if (outcome) setDemoProgress({
+      caseId: scenario.id, sessionId: outcome.session.session_id, result: outcome.evaluation,
+      stopped: scenario.kind === 'stop' && !outcome.session.active,
+    })
+  }
+
   const sessionId = action === 'stop' ? null : status?.session_id ?? null
-  const effective = sessionId ? status?.coordinates ?? null : status ? real?.coordinates ?? null : null
+  const activePoint = sessionId ? status?.coordinates ?? null : null
+  const effective = sessionId ? activePoint : status ? real?.coordinates ?? null : null
   const currentResult = result?.key === resultKey(target, sessionId, real, accuracy, profile) ? result.value : null
+  const selectedProfile = profiles.find((item) => item.id === profile) ?? disabledGeoIP
 
   return (
     <main className="workspace" aria-label="GeoGuard">
-      <MapView device={device} target={target} simulation={simulation} activePoint={sessionId ? status?.coordinates ?? null : null}
+      <MapView device={device} target={target} simulation={simulation} activePoint={activePoint}
+        real={real?.coordinates ?? null} geoip={selectedProfile}
         focus={focus} mode={mapMode} onMode={setMapMode} onPick={selectPoint} />
-      <GeoSimulator active={Boolean(status?.active)} ready={status !== null} action={action}
-        canStart={Boolean(target && simulation)} onAction={execute} error={actionError || syncError}
+      <GeoSimulator tab={tab} onTab={setTab} active={Boolean(status?.active)} ready={status !== null} action={action}
+        canStart={Boolean(target && simulation)} onAction={(next) => { void execute(next) }} error={actionError || syncError}
         panels={[
           <>
             <ScenarioSetup target={target} simulation={simulation} origin={device?.point ?? null}
@@ -153,10 +226,29 @@ export default function App() {
             <AttendanceDemo device={effective} draft={simulation} sessionId={sessionId} target={target}
               observedAt={sessionId ? status?.started_at ?? null : real ? new Date(real.observedAt).toISOString() : null}
               accuracy={accuracy} onAccuracy={setAccuracy} profile={profile} onProfile={setProfile}
+              profiles={profiles} profileError={profileError} visible={tab === 0}
               ready={status !== null} busy={action !== null} result={currentResult}
-              onVerify={() => execute('verify')} onStart={() => execute('start')} />
+              onVerify={() => { void execute('verify') }} onStart={() => { void execute('start') }} />
+          </>,
+          <DemoPanel ready={status !== null} busy={action !== null} sessionId={sessionId}
+            startedAt={status?.started_at ?? null} hasReal={Boolean(real)}
+            hasProfile={(id) => profiles.some((item) => item.id === id)}
+            progress={demoProgress} onRun={(scenario) => { void runDemo(scenario) }}
+            onContinue={(scenario) => { void continueDemo(scenario) }} onOrigin={() => setTab(3)} />,
+          <>
+            <section className="panel-card">
+              <label>Chọn GeoIP mẫu để so sánh
+                <select value={profile} onChange={(event) => setProfile(event.target.value)}>
+                  {profiles.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                </select>
+              </label>
+              {profileError && <p className="notice" role="alert">Chưa tải được hồ sơ GeoIP.</p>}
+            </section>
+            <LocationComparison real={real?.coordinates ?? null} activePoint={activePoint}
+              simulation={simulation} geoip={selectedProfile} target={target} />
           </>,
           <DeviceLocation device={device} onDevice={selectDevice} onReal={setReal} />,
+          <Dashboard revision={resultsRevision} active={tab === 4} />,
           <ResultTable revision={resultsRevision} />,
         ]} />
     </main>

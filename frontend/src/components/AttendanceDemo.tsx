@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import axios from 'axios'
 import { ClipboardCheck, RefreshCw } from 'lucide-react'
 import { latLng } from 'leaflet'
-import { API, formatPoint, GEOFENCE_RADIUS } from '../location'
+import { formatPoint, GEOFENCE_RADIUS } from '../location'
 import type { Coordinates, EvaluationResult, GeoIPProfile } from '../types'
 import './verification.css'
 
-const disabledGeoIP = { id: 'none', label: 'Không dùng GeoIP' }
-
 export function AttendanceDemo({
-  device, draft, sessionId, target, observedAt, accuracy, onAccuracy, profile, onProfile,
+  device, draft, sessionId, target, observedAt, accuracy, onAccuracy, profile, onProfile, profiles, profileError, visible,
   busy, ready, result, onVerify, onStart,
 }: {
   device: Coordinates | null
@@ -21,33 +18,25 @@ export function AttendanceDemo({
   onAccuracy: (value: string) => void
   profile: string
   onProfile: (value: string) => void
+  profiles: GeoIPProfile[]
+  profileError: boolean
+  visible: boolean
   busy: boolean
   ready: boolean
   result: EvaluationResult | null
   onVerify: () => void
   onStart: () => void
 }) {
-  const [profiles, setProfiles] = useState<GeoIPProfile[]>([disabledGeoIP])
-  const [profileError, setProfileError] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const resultRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    axios.get<GeoIPProfile[]>(`${API}/api/geoip/profiles`, {
-      timeout: 5000, signal: controller.signal,
-    }).then(({ data }) => setProfiles(data)).catch(() => {
-      if (!controller.signal.aborted) setProfileError(true)
-    })
-    return () => controller.abort()
-  }, [])
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
   useEffect(() => {
-    if (result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [result])
+    if (visible && result) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [result, visible])
 
   const age = observedAt ? Math.max(0, Math.floor((now - Date.parse(observedAt)) / 1000)) : null
   const distance = device && target

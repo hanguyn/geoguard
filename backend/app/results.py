@@ -7,7 +7,7 @@ from sqlalchemy import delete, select
 
 from .database import SessionLocal
 from .models import TestRun
-from .schemas import GeoIPProfileOption, TestRunResult, VerifyRequest
+from .schemas import GeoIPProfile, TestRunResult, VerifyRequest
 from .services import simulation
 from .services.analyzer import geoip_profiles, geoip_warning
 from .services.verifier import RADIUS_M, assess
@@ -30,8 +30,8 @@ def public_result(run: TestRun) -> TestRunResult:
 
 
 @router.get("/geoip/profiles")
-def list_profiles() -> list[GeoIPProfileOption]:
-    return [GeoIPProfileOption(id=profile.id, label=profile.label) for profile in geoip_profiles().values()]
+def list_profiles() -> list[GeoIPProfile]:
+    return list(geoip_profiles().values())
 
 
 @router.post("/verify", status_code=201)

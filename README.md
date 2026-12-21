@@ -58,6 +58,19 @@ Mở [GeoGuard Docker](http://localhost:8080). Nginx phục vụ frontend và ch
 
 Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQLite của `backend/geoguard.db` sang `.docker-data/geoguard.db` khi chưa có dữ liệu Docker. Không ghi đè cơ sở dữ liệu Docker đã tồn tại.
 
+## Demo và thống kê Tuần 4
+
+- **Demo** có tám kịch bản tương tác: trong vùng, sát biên, ngoài vùng, đổi địa điểm xa, lệch GeoIP, thiếu sai số, TTL và dừng phiên. Các kịch bản dùng API và lưu lịch sử như kiểm thử thủ công. Kịch bản TTL chờ đủ 60 giây theo thời điểm bắt đầu phiên. Ca thiếu quyền và mất mạng được hướng dẫn thao tác riêng.
+- **So sánh** hiển thị GPS do trình duyệt cung cấp, tọa độ mô phỏng đang áp dụng và GeoIP mẫu. Khi chưa chạy phiên, điểm mô phỏng được ghi là điểm nháp. Có thể chọn GeoIP và bấm **Xem tất cả vị trí** để xem toàn cảnh; vị trí nhập tay chỉ là vị trí gốc thiết lập.
+- **Dashboard** thống kê toàn bộ lịch sử hoặc mười ca gần nhất, gồm phân bố kết quả, số cảnh báo GeoIP và số liệu khoảng cách.
+- **Lịch sử** và CSV tiếp tục sử dụng dữ liệu SQLite đã lưu, chỉ xuất các trường tổng hợp đã mô tả trong ca nghiệm thu.
+
+Chạy thử backend tự động trong Docker sau khi build:
+
+```powershell
+docker compose run --rm --no-deps backend python -m unittest discover -s tests -v
+```
+
 ## Lộ trình 4 tuần
 
 | Tuần | Nội dung |
@@ -65,6 +78,6 @@ Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQL
 | 1 | Dựng backend, frontend, SQLite và dữ liệu mẫu. |
 | 2 | Hoàn thiện chọn vị trí, vòng đời phiên mô phỏng và trang điểm danh thử nghiệm. |
 | 3 | Haversine, vùng 100 m, TTL 60 giây, GeoIP mẫu, lịch sử SQLite và CSV. |
-| 4 | Chạy nghiệm thu, rà soát xử lý lỗi và cập nhật hướng dẫn demo. |
+| 4 | Dashboard thống kê, bản đồ so sánh nguồn vị trí, kịch bản bảo vệ và bộ kiểm thử nghiệm thu. |
 
 Xem [8 ca kiểm thử nghiệm thu](docs/test_cases.md).

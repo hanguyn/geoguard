@@ -2,9 +2,9 @@
 
 | Mã | Ca kiểm thử | Thao tác | Kết quả mong đợi |
 | --- | --- | --- | --- |
-| TC01 | Đổi địa điểm | Chuyển điểm thiết bị từ Hà Nội sang điểm đích. | Vị trí thiết bị trên bản đồ và kết quả đánh giá mới phản ánh tọa độ đã đổi. |
-| TC02 | Trong vùng | Đặt thiết bị tại điểm đích với sai số 10 m. | Hiển thị Trong vùng vì d + a ≤ 100 m. |
-| TC03 | Ngoài vùng | Chọn điểm thiết bị Hà Nội và điểm đích TP.HCM với sai số 10 m. | Hiển thị Ngoài vùng vì d − a > 100 m. |
+| TC01 | Đổi địa điểm | Chạy mô phỏng ở Hà Nội, sau đó chạy lại tại tâm vùng TP.HCM. | Phiên và kết quả mới dùng tọa độ vừa chọn; mã phiên cũ không còn hiệu lực. |
+| TC02 | Trong vùng | Chọn ca 30 m với sai số 10 m. | Hiển thị Trong vùng vì d + a ≤ 100 m. |
+| TC03 | Ngoài vùng | Chọn ca 180 m hoặc mô phỏng ở Hà Nội với tâm vùng TP.HCM và sai số 10 m. | Hiển thị Ngoài vùng vì d − a > 100 m. |
 | TC04 | Sát ranh giới | Chọn điểm cách đích khoảng 95 m với sai số 10 m. | Hiển thị Cần xác minh vì khoảng sai số giao với ranh giới. |
 | TC05 | Thiếu quyền | Mở ứng dụng, từ chối quyền vị trí, rồi thử nhập tọa độ hoặc chọn dữ liệu mẫu. | Hiển thị lỗi quyền truy cập, không chọn mẫu tự động và ghi rõ nguồn điểm gốc sau khi người dùng chọn. |
 | TC06 | Lệch GeoIP | Bắt đầu mô phỏng tại tâm vùng ở TP.HCM, chọn GeoIP Mẫu - Hà Nội (ASN VNPT) và nhập a = 10 m. | Hiển thị Trong vùng và cảnh báo GeoIP lệch trên 50 km riêng biệt. |
@@ -18,3 +18,58 @@
 - Kiểm tra biên với d + a = 100 m, d − a = 100 m và d − a > 100 m. Kết quả lần lượt là Trong vùng, Cần xác minh và Ngoài vùng.
 - Tải lại trang và mở Bảng kết quả. Các lần đánh giá vẫn có trong SQLite.
 - Xuất CSV và kiểm tra tám cột báo cáo, UTF-8 BOM và sự vắng mặt của IP hoặc tọa độ thiết bị. Xác nhận xóa lịch sử và kiểm tra CSV trống chỉ còn tiêu đề.
+
+## Kiểm thử bổ sung Tuần 4
+
+| Mã | Ca kiểm thử | Thao tác | Kết quả mong đợi |
+| --- | --- | --- | --- |
+| TC09 | Dashboard | Chạy các ca có kết quả trong vùng, ngoài vùng, cần xác minh và có cảnh báo GeoIP. | Tổng lượt, từng nhóm kết quả và số cảnh báo khớp lịch sử. |
+| TC10 | So sánh vị trí | Cấp quyền vị trí trình duyệt, bắt đầu mô phỏng và chọn GeoIP mẫu. | Bản đồ phân biệt vị trí thật, phiên mô phỏng và hồ sơ GeoIP; khoảng cách được tính theo đúng các điểm hiển thị. |
+| TC11 | Thiếu vị trí hoặc GeoIP | Từ chối GPS hoặc chọn Không dùng GeoIP; kiểm tra khi dừng mô phỏng. | Thành phần so sánh thể hiện nguồn chưa có dữ liệu, không lấy tọa độ mẫu làm vị trí thật hoặc giữ điểm đang hoạt động của phiên đã dừng. |
+| TC12 | Kịch bản bảo vệ | Chọn và chạy từng kịch bản demo; đối chiếu kết quả với kết luận mong đợi. | Các kịch bản sử dụng cùng quy tắc và API như chế độ kiểm thử thường, lưu từng kết quả vào lịch sử. |
+| TC13 | Giữ dữ liệu Docker | Chạy một ca trong môi trường kiểm thử, khởi động lại backend. | Phiên mô phỏng kết thúc nhưng kết quả SQLite vẫn còn. |
+| TC14 | Thiếu sai số | Chọn kịch bản Thiếu sai số rồi chạy. | Kết quả Cần xác minh; lịch sử ghi rõ chưa nhập a. |
+| TC15 | TTL hết hạn | Chọn kịch bản Dữ liệu hết hạn, bắt đầu phiên và chờ đếm ngược trên 60 giây. | Nút đánh giá được mở khi hết hạn; kết quả Cần xác minh có giải thích vượt TTL. |
+
+### Kiểm thử backend tự động
+
+Chạy ở thư mục gốc dự án sau khi đã cài các phụ thuộc Python.
+
+```powershell
+cd backend
+python -m unittest discover -s tests -v
+```
+
+Hoặc chạy sau khi build Docker ở thư mục gốc.
+
+```powershell
+docker compose run --rm --no-deps backend python -m unittest discover -s tests -v
+```
+
+Suite bao phủ các quy tắc Haversine, ba kết quả phân loại, biên sai số, TTL đúng 60 giây và quá 60 giây, vòng đời phiên, hồ sơ GeoIP, lỗi geocoding, khôi phục dữ liệu, CSV UTF-8 BOM và xóa lịch sử. Mỗi kiểm thử API sử dụng SQLite tạm riêng. Ca quyền vị trí trình duyệt, mất kết nối từ frontend, Dashboard và thao tác demo cần được nghiệm thu thêm trên giao diện.
+
+### Kiểm thử trình duyệt tự động
+
+Cần Node.js, Chrome hoặc Chromium và phụ thuộc frontend. Tạo một bản GeoGuard test riêng ở cổng 8081, với volume SQLite riêng, lịch sử rỗng và phiên mô phỏng đã tắt. Từ thư mục gốc dự án:
+
+```powershell
+docker compose build
+docker compose -f compose.yaml -f compose.test.yaml up -d --no-build --wait
+cd frontend
+npm ci
+$env:GEOGUARD_TEST_URL='http://localhost:8081'
+npm run test:e2e
+```
+
+Sau khi kiểm thử, trở về thư mục gốc để dừng bản test:
+
+```powershell
+cd ..
+docker compose -f compose.yaml -f compose.test.yaml down
+```
+
+Chỉ thêm `-v` vào lệnh dừng có đủ hai tệp Compose khi cần đặt lại dữ liệu của bản test cô lập.
+
+Nếu cần, đặt biến `GEOGUARD_CHROME_PATH` tới tệp Chrome/Chromium, hoặc `PLAYWRIGHT_MODULE` tới vị trí package `playwright-core`. Suite mặc định chạy đầy đủ kịch bản TTL và chờ trên 60 giây thực. Chỉ đặt `GEOGUARD_SKIP_TTL=1` khi cần kiểm tra nhanh. Suite sử dụng tọa độ GPS tổng hợp do trình duyệt kiểm thử cung cấp.
+
+Suite từ chối URL bản chính hoặc dữ liệu có sẵn. Nó chạy qua UI và API thật của môi trường test, kiểm tra lịch sử và CSV, xác nhận không có bản ghi ngoài những ca đã tạo trước khi thử xóa toàn bộ lịch sử.

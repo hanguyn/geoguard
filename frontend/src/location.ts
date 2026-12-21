@@ -20,3 +20,8 @@ export function readCoordinates(input: CoordinateInput): Coordinates | null {
 export function formatPoint(point: Coordinates) {
   return `(${point.latitude.toFixed(5)}, ${point.longitude.toFixed(5)})`
 }
+
+export function offsetNorth(point: Coordinates, meters: number): Coordinates {
+  const delta = meters / 6371000 * 180 / Math.PI
+  return { latitude: point.latitude + (point.latitude + delta > 90 ? -delta : delta), longitude: point.longitude }
+}

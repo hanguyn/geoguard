@@ -1,0 +1,12 @@
+name: geoguard-acceptance
+services:
+  backend:
+    image: geoguard-backend:latest
+    volumes: !override
+      - acceptance-data:/data
+  frontend:
+    image: geoguard-frontend:latest
+    ports: !override
+      - "127.0.0.1:8081:80"
+volumes:
+  acceptance-data:

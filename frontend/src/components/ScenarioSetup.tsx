@@ -1,6 +1,6 @@
 import { Crosshair, MapPin, MousePointer2 } from 'lucide-react'
 import { latLng } from 'leaflet'
-import { formatPoint } from '../location'
+import { formatPoint, offsetNorth } from '../location'
 import type { Coordinates } from '../types'
 import { PointEditor } from './PointEditor'
 import type { MapMode } from './MapView'
@@ -11,11 +11,6 @@ const scenarios = [
   { label: 'Sát biên', distance: 95 },
   { label: 'Ngoài vùng', distance: 180 },
 ]
-
-function offsetNorth(point: Coordinates, meters: number): Coordinates {
-  const delta = meters / 6371000 * 180 / Math.PI
-  return { latitude: point.latitude + (point.latitude + delta > 90 ? -delta : delta), longitude: point.longitude }
-}
 
 export function ScenarioSetup({ target, simulation, origin, mode, onMode, onTarget, onSimulation, onPreset }: {
   target: Coordinates | null

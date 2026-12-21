@@ -1,15 +1,20 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { Activity, History, LocateFixed, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
+import { Activity, ChartNoAxesCombined, GitCompareArrows, History, LocateFixed, Presentation, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
 
 const tabs = [
   { label: 'Kiểm thử', Icon: Activity },
+  { label: 'Demo', Icon: Presentation },
+  { label: 'So sánh', Icon: GitCompareArrows },
   { label: 'Vị trí gốc', Icon: LocateFixed },
+  { label: 'Dashboard', Icon: ChartNoAxesCombined },
   { label: 'Lịch sử', Icon: History },
 ]
 
-export function GeoSimulator({ panels, active, ready, action, canStart, onAction, error }: {
-  panels: [ReactNode, ReactNode, ReactNode]
+export function GeoSimulator({ panels, tab, onTab, active, ready, action, canStart, onAction, error }: {
+  panels: [ReactNode, ReactNode, ReactNode, ReactNode, ReactNode, ReactNode]
+  tab: number
+  onTab: (index: number) => void
   active: boolean
   ready: boolean
   action: 'start' | 'stop' | 'verify' | 'run' | null
@@ -17,17 +22,17 @@ export function GeoSimulator({ panels, active, ready, action, canStart, onAction
   onAction: (action: 'run' | 'stop') => void
   error: string
 }) {
-  const [tab, setTab] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const id = useId()
   const scroll = useRef<HTMLDivElement>(null)
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose
   const toggleLabel = collapsed ? 'Mở bảng điều khiển' : 'Thu gọn bảng điều khiển'
 
+  useEffect(() => { scroll.current?.scrollTo(0, 0) }, [tab])
+
   function selectTab(index: number) {
     if (index === tab) return
-    scroll.current?.scrollTo(0, 0)
-    setTab(index)
+    onTab(index)
   }
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>, index: number) {
