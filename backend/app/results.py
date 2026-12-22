@@ -7,9 +7,10 @@ from sqlalchemy import delete, select
 
 from .database import SessionLocal
 from .models import TestRun
-from .schemas import GeoIPProfile, TestRunResult, VerifyRequest
+from .schemas import GeoIPProfile, LiveGeoIPResult, TestRunResult, VerifyRequest
 from .services import simulation
 from .services.analyzer import geoip_profiles, geoip_warning
+from .services.live_geoip import lookup_live_geoip, resolve_geoip_profile
 from .services.verifier import RADIUS_M, assess
 
 router = APIRouter(prefix="/api")
@@ -34,11 +35,15 @@ def list_profiles() -> list[GeoIPProfile]:
     return list(geoip_profiles().values())
 
 
+@router.post("/geoip/live")
+async def live_geoip(response: Response) -> LiveGeoIPResult:
+    response.headers["Cache-Control"] = "no-store"
+    return await lookup_live_geoip()
+
+
 @router.post("/verify", status_code=201)
 def verify_location(request: VerifyRequest) -> TestRunResult:
-    profile = geoip_profiles().get(request.geoip_profile_id)
-    if profile is None:
-        raise HTTPException(422, "Hồ sơ GeoIP mẫu không hợp lệ.")
+    profile = resolve_geoip_profile(request.geoip_profile_id)
 
     active = simulation.current_session
     if request.session_id is not None and request.session_id != active.session_id:

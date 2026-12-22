@@ -61,7 +61,7 @@ Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQL
 ## Demo và thống kê Tuần 4
 
 - **Demo** có tám kịch bản tương tác: trong vùng, sát biên, ngoài vùng, đổi địa điểm xa, lệch GeoIP, thiếu sai số, TTL và dừng phiên. Các kịch bản dùng API và lưu lịch sử như kiểm thử thủ công. Kịch bản TTL chờ đủ 60 giây theo thời điểm bắt đầu phiên. Ca thiếu quyền và mất mạng được hướng dẫn thao tác riêng.
-- **So sánh** hiển thị GPS do trình duyệt cung cấp, tọa độ mô phỏng đang áp dụng và GeoIP mẫu. Khi chưa chạy phiên, điểm mô phỏng được ghi là điểm nháp. Có thể chọn GeoIP và bấm **Xem tất cả vị trí** để xem toàn cảnh; vị trí nhập tay chỉ là vị trí gốc thiết lập.
+- **So sánh** hiển thị GPS do trình duyệt cung cấp, tọa độ mô phỏng đang áp dụng và GeoIP mẫu hoặc GeoIP thực đã tra cứu. Khi chưa chạy phiên, điểm mô phỏng được ghi là điểm nháp. Có thể chọn GeoIP và bấm **Xem tất cả vị trí** để xem toàn cảnh; vị trí nhập tay chỉ là vị trí gốc thiết lập.
 - **Dashboard** thống kê toàn bộ lịch sử hoặc mười ca gần nhất, gồm phân bố kết quả, số cảnh báo GeoIP và số liệu khoảng cách.
 - **Lịch sử** và CSV tiếp tục sử dụng dữ liệu SQLite đã lưu, chỉ xuất các trường tổng hợp đã mô tả trong ca nghiệm thu.
 
@@ -70,6 +70,17 @@ Chạy thử backend tự động trong Docker sau khi build:
 ```powershell
 docker compose run --rm --no-deps backend python -m unittest discover -s tests -v
 ```
+
+## Tra cứu GeoIP thực tế và kiểm tra kết nối
+
+1. Mở tab **So sánh** rồi bấm **Tra cứu GeoIP thực tế**. Backend gọi dịch vụ [ipwho.is](https://ipwhois.io/documentation) qua HTTPS và lấy IP public của chính kết nối backend/Docker, quốc gia, thành phố, nhà mạng, ASN và tọa độ ước tính nếu có.
+2. IP mặc định được che. Bấm **Hiện địa chỉ IP** khi cần xem đầy đủ. Khi tra cứu lần nữa, giao diện cho biết IP public có đổi so với lần trước hay không.
+3. Bấm **Dùng GeoIP thực tế để đánh giá** rồi dùng **Xem tất cả vị trí** để so sánh trên bản đồ. Trở lại tab **Kiểm thử**, chọn điểm và chạy đánh giá như bình thường. Cảnh báo chênh GeoIP trên 50 km vẫn được xét độc lập với geofence.
+4. Hồ sơ GeoIP thực có hiệu lực 5 phút. Nếu hết hạn hoặc backend khởi động lại, tra cứu lại trước khi dùng. GeoIP mẫu vẫn có thể dùng khi không có mạng.
+
+Vị trí GeoIP chỉ là ước tính của IP public, có thể là địa chỉ đầu ra của NAT, proxy, VPN hoặc mạng backend đặt ở nơi khác. Trong bản Docker chạy trên máy cá nhân, nó giúp kiểm tra kết nối đi ra Internet của máy đó. Tọa độ GPS thật vẫn do trình duyệt cung cấp riêng. Tra cứu chỉ diễn ra sau thao tác bấm của người dùng; không lưu IP public, tọa độ GeoIP thực hoặc thông tin nhà mạng vào SQLite hay CSV. Lịch sử chỉ ghi nhãn nguồn cố định và khoảng cách/cảnh báo tổng hợp.
+
+API `POST /api/geoip/live` tạo hồ sơ tạm. `GET /api/geoip/profiles` tiếp tục trả hồ sơ mẫu. `POST /api/verify` nhận ID hồ sơ tạm hoặc mẫu; ID thực hết hạn hoặc không còn hiệu lực sẽ trả lỗi rõ.
 
 ## Lộ trình 4 tuần
 

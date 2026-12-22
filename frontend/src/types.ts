@@ -6,6 +6,18 @@ export type BrowserPosition = { coordinates: Coordinates; observedAt: number }
 
 export type GeoIPProfile = { id: string; label: string; coordinates: Coordinates | null }
 
+export type LiveGeoIPLookup = {
+  profile: GeoIPProfile
+  public_ip: string
+  city: string | null
+  region: string | null
+  country: string | null
+  isp: string | null
+  asn: number | null
+  retrieved_at: string
+  expires_at: string
+}
+
 export type EvaluationResult = {
   id: number
   created_at: string

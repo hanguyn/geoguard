@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { AttendanceDemo } from './components/AttendanceDemo'
 import { Dashboard } from './components/Dashboard'
@@ -14,8 +14,10 @@ import type { MapMode, PointMode } from './components/MapView'
 import { ResultTable } from './components/ResultTable'
 import type { DemoConfiguration, DemoScenario } from './demoCases'
 import { API } from './location'
-import type { BrowserPosition, Coordinates, EvaluationResult, GeoIPProfile, SimulationStatus } from './types'
+import type { BrowserPosition, Coordinates, EvaluationResult, GeoIPProfile, LiveGeoIPLookup, SimulationStatus } from './types'
 import './App.css'
+
+const LiveGeoIPPanel = lazy(() => import('./components/LiveGeoIPPanel').then((module) => ({ default: module.LiveGeoIPPanel })))
 
 type Action = 'start' | 'stop' | 'verify' | 'run'
 const disabledGeoIP: GeoIPProfile = { id: 'none', label: 'Không dùng GeoIP', coordinates: null }
@@ -36,6 +38,12 @@ export default function App() {
   const [profile, setProfile] = useState('none')
   const [profiles, setProfiles] = useState<GeoIPProfile[]>([disabledGeoIP])
   const [profileError, setProfileError] = useState(false)
+  const [liveLookup, setLiveLookup] = useState<LiveGeoIPLookup | null>(null)
+  const [previousLookup, setPreviousLookup] = useState<LiveGeoIPLookup | null>(null)
+  const [livePending, setLivePending] = useState(false)
+  const [liveError, setLiveError] = useState('')
+  const [liveNow, setLiveNow] = useState(() => Date.now())
+  const liveRequest = useRef<AbortController | null>(null)
   const [status, setStatus] = useState<SimulationStatus | null>(null)
   const [action, setAction] = useState<Action | null>(null)
   const [syncError, setSyncError] = useState('')
@@ -103,6 +111,38 @@ export default function App() {
     return () => { controller.abort(); clearTimeout(timer) }
   }, [])
 
+  useEffect(() => {
+    if (!liveLookup) return
+    const timer = setInterval(() => setLiveNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [liveLookup])
+  useEffect(() => () => liveRequest.current?.abort(), [])
+
+  async function lookupGeoIP() {
+    if (liveRequest.current) return
+    const controller = new AbortController()
+    liveRequest.current = controller
+    setLivePending(true)
+    setLiveError('')
+    try {
+      const { data } = await axios.post<LiveGeoIPLookup>(`${API}/api/geoip/live`, undefined, {
+        timeout: 12000, signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      setPreviousLookup(liveLookup)
+      setLiveLookup(data)
+      setLiveNow(Date.now())
+      setProfile((current) => current === liveLookup?.profile.id ? data.profile.id : current)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const detail = axios.isAxiosError(error) ? error.response?.data?.detail : undefined
+      setLiveError(typeof detail === 'string' ? detail : 'Không tra cứu được GeoIP thực tế. Hãy kiểm tra kết nối rồi thử lại.')
+    } finally {
+      liveRequest.current = null
+      if (!controller.signal.aborted) setLivePending(false)
+    }
+  }
+
   function selectPoint(kind: PointMode, point: Coordinates, recenter = false) {
     if (kind === 'target') setTarget(point)
     else if (kind === 'simulation') setSimulation(point)
@@ -122,6 +162,11 @@ export default function App() {
     const runProfile = configuration?.profile ?? profile
     if ((next === 'start' || next === 'run') && !runPoint) return null
     if ((next === 'verify' || next === 'run') && !runTarget) return null
+    if ((next === 'verify' || next === 'run') && runProfile.startsWith('live:') &&
+        (liveLookup?.profile.id !== runProfile || Date.now() >= Date.parse(liveLookup.expires_at))) {
+      setActionError('GeoIP thực tế đã hết hạn. Hãy tra cứu lại trong tab So sánh hoặc chọn nguồn khác.')
+      return null
+    }
     if ((next === 'verify' || next === 'run') && runAccuracy.trim() &&
         (!Number.isFinite(Number(runAccuracy)) || Number(runAccuracy) < 0)) {
       setActionError('Sai số phải là số không âm hoặc để trống.')
@@ -204,7 +249,12 @@ export default function App() {
   const activePoint = sessionId ? status?.coordinates ?? null : null
   const effective = sessionId ? activePoint : status ? real?.coordinates ?? null : null
   const currentResult = result?.key === resultKey(target, sessionId, real, accuracy, profile) ? result.value : null
-  const selectedProfile = profiles.find((item) => item.id === profile) ?? disabledGeoIP
+  const liveExpired = Boolean(liveLookup && liveNow >= Date.parse(liveLookup.expires_at))
+  const availableProfiles = liveLookup ? [...profiles, {
+    ...liveLookup.profile,
+    ...(liveExpired ? { label: `${liveLookup.profile.label} (đã hết hạn)`, coordinates: null } : {}),
+  }] : profiles
+  const selectedProfile = availableProfiles.find((item) => item.id === profile) ?? disabledGeoIP
 
   return (
     <main className="workspace" aria-label="GeoGuard">
@@ -226,7 +276,8 @@ export default function App() {
             <AttendanceDemo device={effective} draft={simulation} sessionId={sessionId} target={target}
               observedAt={sessionId ? status?.started_at ?? null : real ? new Date(real.observedAt).toISOString() : null}
               accuracy={accuracy} onAccuracy={setAccuracy} profile={profile} onProfile={setProfile}
-              profiles={profiles} profileError={profileError} visible={tab === 0}
+              profiles={availableProfiles} profileError={profileError} visible={tab === 0}
+              onOpenComparison={() => setTab(2)}
               ready={status !== null} busy={action !== null} result={currentResult}
               onVerify={() => { void execute('verify') }} onStart={() => { void execute('start') }} />
           </>,
@@ -237,13 +288,20 @@ export default function App() {
             onContinue={(scenario) => { void continueDemo(scenario) }} onOrigin={() => setTab(3)} />,
           <>
             <section className="panel-card">
-              <label>Chọn GeoIP mẫu để so sánh
-                <select value={profile} onChange={(event) => setProfile(event.target.value)}>
-                  {profiles.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              <label><span id="comparison-geoip-label">Chọn nguồn GeoIP để so sánh</span>
+                <select aria-labelledby="comparison-geoip-label" value={profile} onChange={(event) => setProfile(event.target.value)}>
+                  {availableProfiles.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
                 </select>
               </label>
               {profileError && <p className="notice" role="alert">Chưa tải được hồ sơ GeoIP.</p>}
             </section>
+            {tab === 2 && <Suspense fallback={<p className="hint" role="status">Đang tải thông tin GeoIP…</p>}>
+              <LiveGeoIPPanel lookup={liveLookup} previous={previousLookup}
+                pending={livePending} error={liveError} expired={liveExpired}
+                selected={Boolean(liveLookup && profile === liveLookup.profile.id)}
+                onLookup={() => { void lookupGeoIP() }}
+                onUse={() => { if (liveLookup && !liveExpired) setProfile(liveLookup.profile.id) }} />
+            </Suspense>}
             <LocationComparison real={real?.coordinates ?? null} activePoint={activePoint}
               simulation={simulation} geoip={selectedProfile} target={target} />
           </>,

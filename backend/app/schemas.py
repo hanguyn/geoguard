@@ -30,6 +30,18 @@ class GeoIPProfile(GeoIPProfileOption):
     coordinates: Coordinates | None
 
 
+class LiveGeoIPResult(BaseModel):
+    profile: GeoIPProfile
+    public_ip: str
+    city: str | None = None
+    region: str | None = None
+    country: str | None = None
+    isp: str | None = None
+    asn: int | None = None
+    retrieved_at: AwareDatetime
+    expires_at: AwareDatetime
+
+
 class EvaluationRequest(BaseModel):
     device: Coordinates
     target: Coordinates

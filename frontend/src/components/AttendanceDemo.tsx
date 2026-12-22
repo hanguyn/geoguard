@@ -6,7 +6,7 @@ import type { Coordinates, EvaluationResult, GeoIPProfile } from '../types'
 import './verification.css'
 
 export function AttendanceDemo({
-  device, draft, sessionId, target, observedAt, accuracy, onAccuracy, profile, onProfile, profiles, profileError, visible,
+  device, draft, sessionId, target, observedAt, accuracy, onAccuracy, profile, onProfile, profiles, profileError, visible, onOpenComparison,
   busy, ready, result, onVerify, onStart,
 }: {
   device: Coordinates | null
@@ -21,6 +21,7 @@ export function AttendanceDemo({
   profiles: GeoIPProfile[]
   profileError: boolean
   visible: boolean
+  onOpenComparison: () => void
   busy: boolean
   ready: boolean
   result: EvaluationResult | null
@@ -64,11 +65,12 @@ export function AttendanceDemo({
           <input type="number" min="0" step="any" value={accuracy} onChange={(event) => onAccuracy(event.target.value)} />
         </label>
         <p className="hint">Để trống để thử trường hợp thiếu sai số.</p>
-        <label>GeoIP mẫu
-          <select value={profile} onChange={(event) => onProfile(event.target.value)}>
+        <label><span id="verify-geoip-label">Nguồn GeoIP</span>
+          <select aria-labelledby="verify-geoip-label" value={profile} onChange={(event) => onProfile(event.target.value)}>
             {profiles.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </select>
         </label>
+        <button type="button" className="button secondary" onClick={onOpenComparison}>Mở tra cứu GeoIP thực tế</button>
         {profileError && <p className="notice" role="alert">Không tải được hồ sơ GeoIP mẫu.</p>}
         <div className="workflow-actions advanced-actions">
           <button type="button" className="button secondary" disabled={!ready || busy || !draft} onClick={onStart}>

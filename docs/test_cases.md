@@ -73,3 +73,23 @@ Chỉ thêm `-v` vào lệnh dừng có đủ hai tệp Compose khi cần đặt
 Nếu cần, đặt biến `GEOGUARD_CHROME_PATH` tới tệp Chrome/Chromium, hoặc `PLAYWRIGHT_MODULE` tới vị trí package `playwright-core`. Suite mặc định chạy đầy đủ kịch bản TTL và chờ trên 60 giây thực. Chỉ đặt `GEOGUARD_SKIP_TTL=1` khi cần kiểm tra nhanh. Suite sử dụng tọa độ GPS tổng hợp do trình duyệt kiểm thử cung cấp.
 
 Suite từ chối URL bản chính hoặc dữ liệu có sẵn. Nó chạy qua UI và API thật của môi trường test, kiểm tra lịch sử và CSV, xác nhận không có bản ghi ngoài những ca đã tạo trước khi thử xóa toàn bộ lịch sử.
+
+## GeoIP thực tế và chẩn đoán mạng
+
+| Mã | Ca kiểm thử | Thao tác | Kết quả mong đợi |
+| --- | --- | --- | --- |
+| TC16 | Tra cứu chủ động | Mở tab So sánh rồi bấm Tra cứu GeoIP thực tế. | Chỉ sau khi bấm mới gọi dịch vụ; hiển thị thông tin IP được che, ASN/nhà mạng và tọa độ nếu có. |
+| TC17 | So sánh IP | Tra cứu lặp trên cùng kết nối hoặc sau khi người dùng tự đổi mạng. | Hiển thị IP chưa thay đổi hoặc IP đã thay đổi theo dữ liệu thực tế nhận được. |
+| TC18 | Đánh giá bằng GeoIP thực | Chọn hồ sơ thực, đặt điểm mô phỏng và chạy đánh giá. | Bản đồ và kết quả có nhãn GeoIP thực; cảnh báo chênh lệch lớn giữ độc lập với kết luận vùng. |
+| TC19 | Hết hạn và lỗi dịch vụ | Chờ hồ sơ hết hạn hoặc ngắt kết nối đến dịch vụ. | Giao diện yêu cầu tra cứu lại; API từ chối ID thực không còn hiệu lực, hồ sơ mẫu vẫn dùng được. |
+| TC20 | Riêng tư | Xem lịch sử và xuất CSV sau đánh giá bằng GeoIP thực. | Không chứa IP công cộng, tọa độ GeoIP thực hoặc dữ liệu nhà mạng. |
+
+Chạy kiểm thử trình duyệt GeoIP trên môi trường Docker test riêng nói trên:
+
+```powershell
+cd frontend
+$env:GEOGUARD_TEST_URL='http://localhost:8081'
+npm run test:geoip
+```
+
+Bộ kiểm thử dùng phản hồi GeoIP giả lập để kiểm tra thao tác chủ động, che IP, chọn nguồn, thay đổi IP, lỗi và hết hạn mà không ghi dữ liệu kiểm thử vào lịch sử. Bộ kiểm thử Python kiểm tra việc xác thực hồ sơ GeoIP, cảnh báo độc lập và dữ liệu CSV.

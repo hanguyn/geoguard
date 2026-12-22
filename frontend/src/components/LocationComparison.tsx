@@ -1,10 +1,10 @@
 import { latLng } from 'leaflet'
 import { Crosshair, GitCompareArrows, Globe2, LocateFixed, MapPin } from 'lucide-react'
 import { formatPoint } from '../location'
-import type { Coordinates } from '../types'
+import type { Coordinates, GeoIPProfile } from '../types'
 import './comparison.css'
 
-export type ComparisonGeoIP = { label: string; coordinates: Coordinates | null }
+export type ComparisonGeoIP = GeoIPProfile
 
 const number = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 1 })
 const kilometers = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 })
@@ -29,12 +29,13 @@ export function LocationComparison({ real, activePoint, simulation, geoip, targe
 }) {
   const sim = activePoint ?? simulation
   const geo = geoip?.coordinates ?? null
+  const networkGeoIP = geoip?.id.startsWith('live:') === true
   const sources = [
     { key: 'real', title: 'GPS thật', Icon: LocateFixed, point: real,
       state: real ? 'Vị trí từ trình duyệt' : 'Chưa nhận được GPS trình duyệt' },
     { key: 'simulation', title: 'Mô phỏng', Icon: MapPin, point: sim,
       state: activePoint ? 'Đang có hiệu lực' : simulation ? 'Điểm nháp · chưa chạy phiên' : 'Chưa đặt điểm mô phỏng' },
-    { key: 'geoip', title: 'GeoIP mẫu', Icon: Globe2, point: geo,
+    { key: 'geoip', title: networkGeoIP ? 'GeoIP thực' : 'GeoIP mẫu', Icon: Globe2, point: geo,
       state: geoip?.label ?? 'Chưa chọn hồ sơ GeoIP' },
   ]
   const pairs = [
@@ -77,7 +78,7 @@ export function LocationComparison({ real, activePoint, simulation, geoip, targe
       </dl>
       {!activePoint && simulation && <p className="hint">Khoảng cách mô phỏng hiện dùng điểm nháp, hãy chạy một phiên để đánh giá.</p>}
       {!real && <p className="hint">Vị trí gốc do người dùng nhập hoặc chọn trên bản đồ là dữ liệu thiết lập. GPS thật chỉ xuất hiện khi trình duyệt cung cấp tọa độ.</p>}
-      {geo && <p className="hint">GeoIP là dữ liệu mẫu. Cảnh báo lệch trên 50 km dựa trên nguồn vị trí được gửi đánh giá.</p>}
+      {geo && <p className="hint">{networkGeoIP ? 'GeoIP thực là vị trí ước tính của IP công cộng mà backend sử dụng.' : 'GeoIP là dữ liệu mẫu.'} Cảnh báo lệch trên 50 km dựa trên nguồn vị trí được gửi đánh giá.</p>}
     </section>
   )
 }

@@ -133,6 +133,7 @@ function PointMarker({ point, kind, label, children, onDrag, direction = 'top' }
 export function MapView({ device, target, simulation, activePoint, real = null, geoip = null, focus, mode, onMode, onPick }: MapViewProps) {
   const [overview, setOverview] = useState<Coordinates[] | null>(null)
   const geoipPoint = geoip?.coordinates ?? null
+  const geoipLabel = geoip?.id.startsWith('live:') ? 'GeoIP thực' : 'GeoIP mẫu'
   const simulationPoint = activePoint ?? simulation
   const draftIsActive = samePoint(simulation, activePoint)
   const geoipOverlaps = [target, real, device?.point ?? null, simulation, activePoint]
@@ -181,7 +182,7 @@ export function MapView({ device, target, simulation, activePoint, real = null, 
           onDrag={(point) => onPick('simulation', point)} />}
         {geoipPoint && geoipOverlaps && <CircleMarker center={position(geoipPoint)} radius={28} interactive={false}
           pathOptions={{ color: '#b45309', weight: 3, fill: false, dashArray: '2 5' }} />}
-        {geoipPoint && <PointMarker point={geoipPoint} kind="geoip" label="GeoIP mẫu">
+        {geoipPoint && <PointMarker key={geoip?.id} point={geoipPoint} kind="geoip" label={geoipLabel}>
           {geoip?.label}
         </PointMarker>}
       </MapContainer>
@@ -205,7 +206,7 @@ export function MapView({ device, target, simulation, activePoint, real = null, 
             <li><span className="map-key-dot real" />GPS thật</li>
             <li><span className="map-key-dot simulation" />Điểm mô phỏng nháp</li>
             <li><span className="map-key-dot active" />Mô phỏng đang có hiệu lực</li>
-            <li><span className="map-key-dot geoip" />GeoIP mẫu</li>
+            <li><span className="map-key-dot geoip" />{geoipLabel}</li>
             <li><span className="comparison-line-key real-simulation" />GPS ↔ Mô phỏng</li>
             <li><span className="comparison-line-key real-geoip" />GPS ↔ GeoIP</li>
             <li><span className="comparison-line-key simulation-geoip" />Mô phỏng ↔ GeoIP</li>
