@@ -10,6 +10,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GATEWAY_TUNNEL = "10.66.77.1"
 UNDERLAY_IP = os.environ["GEOGUARD_UNDERLAY_IP"]
+GATEWAY_ID = os.environ.get("GEOGUARD_GATEWAY_ID", "lab-01")
+AGENT_UNDERLAY_IP = os.environ.get("GEOGUARD_AGENT_UNDERLAY_IP", UNDERLAY_IP.rsplit(".", 1)[0] + ".20")
+DELAY_MS = float(os.environ.get("GEOGUARD_DELAY_MS", "20"))
+LOSS_PCT = float(os.environ.get("GEOGUARD_LOSS_PCT", "0"))
 
 
 def cgroup_path():
@@ -46,14 +50,23 @@ def cpu_sample(group):
 
 class ProbeHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path != "/probe":
+        # The dedicated underlay telemetry port serves only the known agent.
+        # Port 8088 remains the tunnel/cleartext verification probe.
+        health = self.server.server_port == 8089
+        if self.path != ("/health" if health else "/probe"):
             self.send_error(404)
             return
+        if health and self.client_address[0] != AGENT_UNDERLAY_IP:
+            self.send_error(403)
+            return
         data = json.dumps({
-            "gateway_id": "lab-01",
+            "gateway_id": GATEWAY_ID,
             "source": self.client_address[0],
             "destination": self.server.server_address[0],
             "cpu_sample": cpu_sample(cgroup_path()),
+            "healthy": Path("/sys/class/net/geoguard0").is_dir(),
+            "configured_delay_ms": DELAY_MS,
+            "configured_loss_pct": LOSS_PCT,
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -77,6 +90,7 @@ def main():
     ])
     servers = [ThreadingHTTPServer((host, 8088), ProbeHandler)
                for host in (GATEWAY_TUNNEL, UNDERLAY_IP)]
+    servers.append(ThreadingHTTPServer((UNDERLAY_IP, 8089), ProbeHandler))
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
-import { Activity, ArrowLeft, ChartNoAxesCombined, Globe2, Lock, LogOut, Network, Router, ShieldCheck, Users, Wifi } from 'lucide-react'
+import { Activity, ArrowLeft, ArrowRight, ChartNoAxesCombined, Globe2, Lock, LogOut, Network, Router, ShieldCheck, Users, Wifi } from 'lucide-react'
 import type { Coordinates } from '../types'
-import type { AuthResponse, AuthStatus, Gateway, Metrics, MonitoringSample, NetworkState, RecoveryStatus, Recommendation, SecurityReport, SessionRecord, User, Weights } from '../networkTypes'
+import type { AuthResponse, AuthStatus, FailoverEvent, Gateway, GatewayMonitoringSample, MonitoringSample, NetworkState, RecoveryStatus, Recommendation, SecurityReport, SessionRecord, User, Weights } from '../networkTypes'
+import { dateTime, failoverOutcomeLabels, fmt } from '../networkFormat'
 import { networkClient, networkError } from '../networkApi'
 import { REGIONS } from '../networkRegions'
 import { NetworkAuth } from './NetworkAuth'
@@ -10,6 +11,8 @@ import { NetworkAccounts } from './NetworkAccounts'
 import { NetworkGatewayManager } from './NetworkGatewayManager'
 import { NetworkLocationTools } from './NetworkLocationTools'
 import { NetworkMap } from './NetworkMap'
+import { NetworkRouting } from './NetworkRouting'
+import { FailoverTimeline, NetworkMonitoring } from './NetworkMonitoring'
 import './network.css'
 
 const navigation = [
@@ -17,6 +20,7 @@ const navigation = [
   { id: 'location', label: 'Location', Icon: Globe2 },
   { id: 'vpn', label: 'VPN', Icon: Wifi },
   { id: 'gateways', label: 'Gateways', Icon: Router },
+  { id: 'routing', label: 'Routing', Icon: Router },
   { id: 'security', label: 'Security', Icon: Lock },
   { id: 'monitoring', label: 'Monitoring', Icon: ChartNoAxesCombined },
   { id: 'accounts', label: 'Accounts', Icon: Users },
@@ -24,15 +28,8 @@ const navigation = [
 type Tab = (typeof navigation)[number]['id']
 const stateLabels = { disconnected: 'Đã ngắt', connecting: 'Đang kết nối', connected: 'Đã kết nối', error: 'Lỗi kết nối', unavailable: 'Agent không khả dụng' }
 const defaultWeights: Weights = { latency: 0.35, packet_loss: 0.30, load: 0.20, bandwidth: 0.15 }
-const weightsLabels = { latency: 'Độ trễ', packet_loss: 'Mất gói', load: 'Tải Gateway', bandwidth: 'Băng thông' }
-const evidenceLabels: Record<string, string> = { route: 'Định tuyến', ipv6: 'IPv6', dns: 'DNS', public_ip: 'Public IP đầu ra', kill_switch: 'Kill switch', handshake: 'WireGuard handshake', webrtc: 'WebRTC', location: 'Vị trí đầu ra' }
+const evidenceLabels: Record<string, string> = { route: 'Định tuyến', ipv6: 'IPv6', dns: 'DNS', public_ip: 'Public IP đầu ra', kill_switch: 'Kill switch', handshake: 'WireGuard handshake', tunnel_probe: 'Kiểm tra tunnel', webrtc: 'WebRTC', location: 'Vị trí đầu ra' }
 
-function fmt(value?: number | null, unit = '') {
-  return value == null || !Number.isFinite(value) ? '—' : `${new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 }).format(value)}${unit}`
-}
-function dateTime(value?: string | null) {
-  return value ? new Date(value).toLocaleString('vi-VN') : '—'
-}
 function bytes(value?: number | null) { return value == null ? '—' : value < 1024 ? `${value} B` : value < 1024 * 1024 ? fmt(value / 1024, ' KiB') : fmt(value / 1024 / 1024, ' MiB') }
 
 export function NetworkConsole({ onBack }: { onBack: () => void }) {
@@ -48,13 +45,20 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
   const [region, setRegion] = useState('LAB')
   const [weights, setWeights] = useState(defaultWeights)
   const [recommendation, setRecommendation] = useState<Recommendation | null>(null)
+  const [selectedGatewayId, setSelectedGatewayId] = useState<string | null>(null)
   const [verification, setVerification] = useState<SecurityReport | null>(null)
   const [recovery, setRecovery] = useState<RecoveryStatus | null>(null)
   const [previousPublicIP, setPreviousPublicIP] = useState<string | null>(null)
   const [currentPublicIP, setCurrentPublicIP] = useState<string | null>(null)
   const [showPublicIP, setShowPublicIP] = useState(false)
   const [sessions, setSessions] = useState<SessionRecord[]>([])
-  const [metricsHistory, setMetricsHistory] = useState<Metrics[]>([])
+  const [metricsHistory, setMetricsHistory] = useState<MonitoringSample[]>([])
+  const [gatewayHistory, setGatewayHistory] = useState<GatewayMonitoringSample[]>([])
+  const [failoverEvents, setFailoverEvents] = useState<FailoverEvent[]>([])
+  const [syncedAt, setSyncedAt] = useState<string | null>(null)
+  const statusIdentity = useRef<string | null>(null)
+  const failoverIdentity = useRef<string | null>(null)
+  const verificationGeneration = useRef(0)
   const [revision, setRevision] = useState(0)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -63,10 +67,33 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
   const [focus, setFocus] = useState<Coordinates | null>(null)
   const [picked, setPicked] = useState<Coordinates | null>(null)
 
+  const invalidateVerification = useCallback(() => {
+    verificationGeneration.current += 1
+    setVerification(null)
+    setShowPublicIP(false)
+  }, [])
+
+  const acceptStatus = useCallback((data: NetworkState) => {
+    const identity = `${data.available}:${data.state}:${data.gateway_id ?? ''}`
+    if (statusIdentity.current !== null && statusIdentity.current !== identity) invalidateVerification()
+    statusIdentity.current = identity
+    setStatus(data)
+  }, [invalidateVerification])
+
+  const acceptFailoverEvents = useCallback((events: FailoverEvent[]) => {
+    const event = events[0]
+    const identity = event ? `${event.id}:${event.outcome}:${event.target_gateway_id ?? ''}` : ''
+    if (failoverIdentity.current !== null && failoverIdentity.current !== identity) invalidateVerification()
+    failoverIdentity.current = identity
+    setFailoverEvents(events)
+  }, [invalidateVerification])
+
   const clearSession = useCallback(() => {
     currentToken.current = null
+    statusIdentity.current = null; failoverIdentity.current = null; verificationGeneration.current += 1
     setToken(null); setUser(null); setStatus(null); setGateways([]); setSessions([])
-    setRecommendation(null); setVerification(null); setRecovery(null); setMetricsHistory([])
+    setRecommendation(null); setSelectedGatewayId(null); setVerification(null); setRecovery(null); setMetricsHistory([])
+    setGatewayHistory([]); setFailoverEvents([]); setSyncedAt(null)
     setCurrentPublicIP(null); setPreviousPublicIP(null); setShowPublicIP(false)
     setInspected(null); setFocus(null); setPicked(null); setError(''); setPollError(''); setBusy('')
     setRegion('LAB'); setWeights(defaultWeights); setTab('overview')
@@ -86,16 +113,18 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
-        const [s, g, h, r, m] = await Promise.all([
+        const [s, g, h, r, m, gm, f] = await Promise.all([
           api.get<NetworkState>('/status', { signal: controller.signal }),
           api.get<Gateway[]>('/gateways', { signal: controller.signal }),
           api.get<SessionRecord[]>('/sessions', { signal: controller.signal }),
           api.get<RecoveryStatus>('/recovery', { signal: controller.signal }),
-          api.get<MonitoringSample[]>('/monitoring/history', { signal: controller.signal }),
+          api.get<MonitoringSample[]>('/monitoring/history', { params: { limit: 100 }, signal: controller.signal }),
+          api.get<GatewayMonitoringSample[]>('/monitoring/gateways/history', { params: { limit: 100 }, signal: controller.signal }),
+          api.get<FailoverEvent[]>('/failover/events', { signal: controller.signal }),
         ])
         if (controller.signal.aborted || currentToken.current !== token) return
-        setStatus(s.data); setGateways(g.data); setSessions(h.data); setRecovery(r.data); setPollError('')
-        setMetricsHistory(m.data.slice(0, 20).reverse().map((item) => ({ ...item.metrics, monitored_at: item.observed_at })))
+        acceptStatus(s.data); setGateways(g.data); setSessions(h.data); setRecovery(r.data); setPollError('')
+        setMetricsHistory(m.data); setGatewayHistory(gm.data); acceptFailoverEvents(f.data); setSyncedAt(new Date().toISOString())
       } catch (failure) {
         if (!controller.signal.aborted && currentToken.current === token) {
           if (isAxiosError(failure) && failure.response?.status === 401) clearSession()
@@ -107,7 +136,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [api, user, token, revision, clearSession])
+  }, [api, user, token, revision, clearSession, acceptStatus, acceptFailoverEvents])
 
   function authenticate(data: AuthResponse) {
     currentToken.current = data.token
@@ -121,7 +150,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
 
   function chooseRegion(id: string) {
     if (busy || currentToken.current !== token) return
-    setRegion(id); setRecommendation(null)
+    setRegion(id); setRecommendation(null); setSelectedGatewayId(null)
     const entry = REGIONS.find((item) => item.id === id)
     if (entry?.point) setFocus(entry.point)
   }
@@ -147,15 +176,28 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
       const { data } = await api.post<Recommendation>('/routing/recommend', { region, weights })
       if (!isCurrent()) return
       setRecommendation(data)
+      setSelectedGatewayId(data.selected_gateway_id)
     })
   }
 
   async function connect(operation: 'connect' | 'reconnect') {
-    if (!recommendation?.selected_gateway_id) return
+    if (!selectedGatewayId || !recommendation?.candidates.some((candidate) => candidate.gateway_id === selectedGatewayId && candidate.eligible)) return
     await perform(operation, async (isCurrent) => {
-      const { data } = await api.post<NetworkState>(`/${operation}`, { gateway_id: recommendation.selected_gateway_id })
+      const { data } = await api.post<NetworkState>(`/${operation}`, { gateway_id: selectedGatewayId, region, weights })
       if (!isCurrent()) return
-      setStatus(data); setVerification(null); setRevision((value) => value + 1)
+      acceptStatus(data); invalidateVerification(); setRevision((value) => value + 1)
+    })
+  }
+
+  async function connectBest() {
+    await perform('connect-best', async (isCurrent) => {
+      const { data: best } = await api.post<Recommendation>('/routing/recommend', { region, weights })
+      if (!isCurrent()) return
+      setRecommendation(best); setSelectedGatewayId(best.selected_gateway_id)
+      if (!best.selected_gateway_id) return
+      const { data } = await api.post<NetworkState>('/connect', { gateway_id: best.selected_gateway_id, region, weights })
+      if (!isCurrent()) return
+      acceptStatus(data); invalidateVerification(); setRevision((value) => value + 1)
     })
   }
 
@@ -163,14 +205,18 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
     await perform('disconnect', async (isCurrent) => {
       const { data } = await api.post<NetworkState>('/disconnect')
       if (!isCurrent()) return
-      setStatus(data); setVerification(null); setRevision((value) => value + 1)
+      acceptStatus(data); invalidateVerification(); setRevision((value) => value + 1)
     })
   }
 
   async function verify(publicIP: boolean) {
     await perform('verify', async (isCurrent) => {
+      const generation = verificationGeneration.current
       const { data } = await api.get<SecurityReport>('/security/verify', { params: { public_ip: publicIP } })
-      if (!isCurrent()) return
+      if (!isCurrent() || generation !== verificationGeneration.current) return
+      if (data.available && data.gateway_id !== status?.gateway_id) {
+        invalidateVerification(); setRevision((value) => value + 1); return
+      }
       setVerification(data)
       const address = data.checks.public_ip?.address
       if (typeof address === 'string') {
@@ -189,9 +235,13 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
   }
 
   const canOperate = user?.role === 'admin' || user?.role === 'operator'
-  const lab = status?.configured_gateway_ids.includes('lab-01') ?? false
+  const lab = status?.configured_gateway_ids.some((id) => id.startsWith('lab-')) ?? false
   const state = status?.state ?? 'unavailable'
-  const metric = status?.metrics
+  const activeGatewayId = state === 'connected' ? status?.gateway_id ?? null : null
+  const lastFailover = recovery?.last_event ?? failoverEvents[0]
+  const appliedWeights = recovery?.weights
+  const appliedWeightTotal = appliedWeights ? Object.values(appliedWeights).reduce((total, value) => total + value, 0) : 0
+  const weightsValid = Object.values(weights).every((value) => Number.isFinite(value) && value >= 0 && value <= 1) && Object.values(weights).some((value) => value > 0)
   const egress = verification?.checks.public_ip
   const egressPoint = egress?.status === 'observed' && typeof egress.latitude === 'number' && typeof egress.longitude === 'number'
     && Number.isFinite(egress.latitude) && Number.isFinite(egress.longitude) && Math.abs(egress.latitude) <= 90 && Math.abs(egress.longitude) <= 180
@@ -209,6 +259,8 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
       <div><dt>Handshake</dt><dd>{dateTime(status?.handshake_at)}</dd></div>
       <div><dt>RX / TX</dt><dd>{bytes(status?.rx_bytes)} / {bytes(status?.tx_bytes)}</dd></div>
       <div><dt>Agent</dt><dd>{status?.available ? 'Có phản hồi' : 'Không khả dụng'}</dd></div>
+      <div><dt>Gateway đã cấp cấu hình</dt><dd>{status?.available ? status.configured_gateway_ids.length : '—'}</dd></div>
+      <div><dt>Kill switch</dt><dd>{status?.checks?.kill_switch_active === true ? 'Đang bật' : status?.checks?.kill_switch_active === false ? 'Đang tắt' : '—'}</dd></div>
     </dl>
     {status?.reason && <p className="net-hint">{status.reason}</p>}
     <button className="net-button danger" type="button" disabled={!canOperate || Boolean(busy) || !status?.available || state === 'disconnected'}
@@ -218,38 +270,30 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
         onChange={(event) => void updateRecovery(event.target.checked)} />
       Tự động khôi phục kết nối
     </label>
-    <p className="net-hint">Thử lại cùng gateway khi phép đo cho thấy mạng phục hồi. Số lần thử: {recovery?.attempts ?? '—'}.</p>
-  </section>
-
-  const routingCard = <section className="net-card">
-    <div className="net-section-head"><h3>Chọn Gateway phù hợp</h3><Router /></div>
-    <label>Khu vực muốn truy cập<select value={region} disabled={Boolean(busy)} onChange={(event) => chooseRegion(event.target.value)}>
-      {regionOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </select></label>
-    <details className="net-weights"><summary>Trọng số Routing Engine</summary>
-      <div className="net-inline net-weights-grid">{(Object.keys(weights) as Array<keyof Weights>).map((key) =>
-        <label key={key}>{weightsLabels[key]}
-          <input type="number" min="0" max="1" step=".05" value={weights[key]} disabled={Boolean(busy)}
-            onChange={(event) => { setWeights({ ...weights, [key]: Number(event.target.value) }); setRecommendation(null) }} />
-        </label>)}</div>
-      <p className="net-hint">Điểm nhỏ hơn được ưu tiên. Thiếu số liệu được hiển thị và tính chi phí bảo thủ.</p>
-    </details>
-    <div className="net-actions">
-      <button className="net-button secondary" disabled={Boolean(busy) || Object.values(weights).some((value) => value < 0 || value > 1) || !Object.values(weights).some((value) => value > 0)}
-        onClick={() => void recommend()}>Tìm Gateway</button>
-      <button className="net-button primary" disabled={!canOperate || Boolean(busy) || !recommendation?.selected_gateway_id || state === 'connected'}
-        onClick={() => void connect('connect')}>Kết nối</button>
-      <button className="net-button secondary" disabled={!canOperate || Boolean(busy) || !recommendation?.selected_gateway_id || state === 'disconnected'}
-        onClick={() => void connect('reconnect')}>Kết nối lại</button>
+    <p className="net-hint">Khi tunnel gặp sự cố, GeoGuard xếp hạng các Gateway đủ điều kiện và chuyển tuyến tự động. Failover giữ kill switch trong lúc thử kết nối.</p>
+    <div className="net-recovery-status">
+      <span className={`net-chip ${recovery?.armed ? 'healthy' : 'unknown'}`}>{recovery?.enabled === true ? recovery.armed ? 'Sẵn sàng failover' : 'Chờ phiên kết nối' : recovery?.enabled === false ? 'Failover đã tắt' : 'Chờ trạng thái failover'}</span>
+      <span>Số lần thử: <strong>{recovery?.attempts ?? '—'}</strong></span>
     </div>
-    {recommendation && <div className="net-recommendation">
-      <strong>{recommendation.selected_gateway_id ? `Đề xuất: ${recommendation.selected_gateway_id}` : 'Chưa có Gateway đủ điều kiện tại vùng này'}</strong>
-      {recommendation.candidates.map((item) => <div className="net-candidate" key={item.gateway_id}>
-        <span>{item.label}<small>{item.reason}</small></span>
-        <b>{item.score === null ? '—' : fmt(item.score)}</b>
-      </div>)}
+    {appliedWeights && appliedWeightTotal > 0 && (recovery?.region || recovery?.armed) && <div className="net-applied-weights">
+      <strong>Trọng số failover của phiên{recovery?.region ? ` · ${recovery.region}` : ''}</strong>
+      <span>Độ trễ {fmt(appliedWeights.latency / appliedWeightTotal * 100, '%')} · Mất gói {fmt(appliedWeights.packet_loss / appliedWeightTotal * 100, '%')} · Tải {fmt(appliedWeights.load / appliedWeightTotal * 100, '%')} · Băng thông {fmt(appliedWeights.bandwidth / appliedWeightTotal * 100, '%')}</span>
+    </div>}
+    {recovery?.reason && <p className="net-hint">{recovery.reason}</p>}
+    {lastFailover && <div className="net-last-failover">
+      <div className="net-section-head"><strong>Lần chuyển gần nhất</strong><span className={`net-chip ${lastFailover.outcome}`}>{failoverOutcomeLabels[lastFailover.outcome] ?? lastFailover.outcome}</span></div>
+      <p className="net-failover-route">{lastFailover.source_gateway_id}<ArrowRight size={14}/>{lastFailover.target_gateway_id ?? '—'}</p>
+      <small>{dateTime(lastFailover.started_at)} · {lastFailover.outcome === 'no_candidate' ? 'Chưa thử chuyển' : fmt(lastFailover.duration_ms, ' ms')}</small>
+      {lastFailover.reason && <p className="net-hint">{lastFailover.reason}</p>}
     </div>}
   </section>
+
+  const routingCard = <NetworkRouting gateways={gateways} region={region} regionOptions={regionOptions} weights={weights}
+    weightsValid={weightsValid} recommendation={recommendation} selectedGatewayId={selectedGatewayId} activeGatewayId={activeGatewayId}
+    state={state} busy={Boolean(busy)} canOperate={canOperate} onRegion={chooseRegion}
+    onWeights={(value) => { setWeights(value); setRecommendation(null); setSelectedGatewayId(null) }}
+    onRecommend={() => void recommend()} onSelect={setSelectedGatewayId} onConnect={(operation) => void connect(operation)}
+    onConnectBest={() => void connectBest()} />
 
   return <div className="network-console">
     <header className="net-header">
@@ -268,7 +312,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
           <p>{tab === 'overview' ? 'Quản lý kết nối WireGuard, lựa chọn Gateway và kiểm chứng Data Plane.' : 'GeoGuard Network Lab'}</p></div>
           <span className="net-chip lab">Lab Docker · hạ tầng cục bộ</span></div>
         {busy && <p className="net-hint" role="status">Đang thực hiện thao tác…</p>}
-        {pollError && <p className="net-error" role="alert">{pollError}</p>}
+        {pollError && <p className="net-error" role="alert">{pollError} {syncedAt && `Số liệu hiển thị từ lần đồng bộ ${dateTime(syncedAt)}.`}</p>}
         {error && <p className="net-error" role="alert">{error}</p>}
         {(tab === 'overview' || tab === 'location' || tab === 'gateways') &&
           <NetworkMap gateways={gateways} region={region} onRegion={chooseRegion} inspected={inspected} egress={egressPoint} focus={focus}
@@ -277,17 +321,19 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
         {tab === 'location' && <NetworkLocationTools api={api} pickedPoint={picked}
           onInspect={(point) => { if (currentToken.current === token) { setInspected(point); setFocus(point) } }}
           onPlace={(point, country) => { if (currentToken.current === token) { if (country) chooseRegion(country.toUpperCase()); setFocus(point) } }} />}
+        {tab === 'routing' && <div className="network-grid">{routingCard}{connectionCard}</div>}
         {tab === 'vpn' && <div className="network-grid">{connectionCard}{routingCard}
           <section className="net-card"><h3>Luồng truyền tải</h3><div className="net-flow"><span>Client Agent</span><ArrowLeft className="flow-arrow" /><span>WireGuard Gateway</span><ArrowLeft className="flow-arrow" /><span>Internet</span></div>
-            <p>Control Plane dùng API riêng. Tunnel và firewall thực thi bên trong mạng Docker lab; ứng dụng Windows tiếp tục dùng kết nối thông thường.</p></section></div>}
-        {tab === 'gateways' && <NetworkGatewayManager api={api} gateways={gateways} role={user.role} onChange={() => setRevision((value) => value + 1)} />}
+            <p>Control Plane dùng API riêng. Tunnel và firewall thực thi bên trong mạng Docker lab; ứng dụng Windows tiếp tục dùng kết nối thông thường.</p></section>
+          <FailoverTimeline events={failoverEvents} /></div>}
+        {tab === 'gateways' && <NetworkGatewayManager api={api} gateways={gateways} activeGatewayId={activeGatewayId} role={user.role} onChange={() => setRevision((value) => value + 1)} />}
         {tab === 'security' && <div className="network-grid">
           <section className="net-card security-card"><div className="net-section-head"><h3>Xác minh Data Plane</h3><Lock /></div>
             <div className="net-actions"><button className="net-button primary" disabled={!canOperate || Boolean(busy) || !status?.available} onClick={() => void verify(false)}>Kiểm tra cấu hình &amp; tuyến</button>
               <button className="net-button secondary" disabled={!canOperate || Boolean(busy) || !status?.available} onClick={() => void verify(true)}>Xác minh thêm Public IP</button></div>
             <p className="net-hint">Kết quả dựa trên bằng chứng từ agent. Truy vấn IP đầu ra diễn ra khi bạn bấm kiểm tra.</p>
             {verification && <div className="net-evidence">
-              <p>Kiểm tra lúc {dateTime(verification.checked_at)}</p>
+              <p>Gateway: {verification.gateway_id ?? '—'} · Kiểm tra lúc {dateTime(verification.checked_at)}</p>
               {verification.reason && <p>{verification.reason}</p>}
               {currentPublicIP && previousPublicIP && <p className="net-hint">{currentPublicIP === previousPublicIP ? 'IP đầu ra chưa thay đổi so với lần đo trước.' : 'IP đầu ra đã thay đổi so với lần đo trước.'}</p>}
               {Object.entries(verification.checks).map(([key, item]) => <div key={key}>
@@ -306,24 +352,8 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
               <div><dt>RBAC</dt><dd>{user.role}</dd></div>
             </dl>
           </section></div>}
-        {tab === 'monitoring' && <div className="network-grid">
-          <section className="net-card"><h3>Telemetry hiện tại</h3><dl className="net-metrics">
-            <div><dt>Latency</dt><dd>{fmt(metric?.latency_ms, ' ms')}</dd></div>
-            <div><dt>Packet loss</dt><dd>{fmt(metric?.packet_loss_pct, '%')}</dd></div>
-            <div><dt>CPU {metric?.cpu_scope === 'gateway' ? 'gateway' : 'agent'}</dt><dd>{fmt(metric?.cpu_percent, '%')}</dd></div>
-            <div><dt>RAM {metric?.memory_scope === 'gateway' ? 'gateway' : 'agent'}</dt><dd>{fmt(metric?.memory_percent, '%')}</dd></div>
-            <div><dt>Throughput</dt><dd>{fmt(metric?.throughput_mbps, ' Mbps')}</dd></div>
-            <div><dt>Kết nối</dt><dd>{fmt(metric?.active_connections)}</dd></div>
-          </dl><p className="net-hint">Control Plane đọc số liệu định kỳ. Dấu — cho biết chỉ số chưa đo được. Băng thông khả dụng cần phép đo năng lực đường truyền riêng.</p></section>
-          <section className="net-card"><h3>Lịch sử số đo gần nhất</h3>
-            <div className="net-table-wrap"><table className="net-table"><thead><tr><th>Thời gian</th><th>Latency</th><th>Loss</th><th>Mbps</th></tr></thead>
-              <tbody>{metricsHistory.slice().reverse().map((item, index) => <tr key={index}><td>{dateTime(item.monitored_at)}</td><td>{fmt(item.latency_ms, ' ms')}</td><td>{fmt(item.packet_loss_pct, '%')}</td><td>{fmt(item.throughput_mbps)}</td></tr>)}</tbody></table></div>
-          </section>
-          <section className="net-card net-full"><h3>Lịch sử phiên kết nối</h3>
-            <div className="net-table-wrap"><table className="net-table"><thead><tr><th>Gateway</th><th>Bắt đầu</th><th>Kết thúc</th><th>Trạng thái</th></tr></thead>
-              <tbody>{sessions.map((session) => <tr key={session.id}><td>{session.gateway_id}</td><td>{dateTime(session.started_at)}</td><td>{dateTime(session.ended_at)}</td><td>{session.state}</td></tr>)}</tbody></table></div>
-          </section>
-        </div>}
+        {tab === 'monitoring' && <NetworkMonitoring status={status} gateways={gateways} history={metricsHistory}
+          gatewayHistory={gatewayHistory} sessions={sessions} failoverEvents={failoverEvents} syncedAt={syncedAt} />}
         {tab === 'accounts' && <NetworkAccounts api={api} current={user} active />}
       </main>
     </>}

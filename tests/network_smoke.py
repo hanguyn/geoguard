@@ -173,24 +173,18 @@ def run():
         check(policy["enabled"] is True, "Recovery state did not persist while active.")
         if os.environ.get("GEOGUARD_NETWORK_SMOKE_OUTAGE") == "1":
             input("Stop only vpn-gateway in the isolated project, then press Enter. ")
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline:
-                failed = operator.request("GET", "/status")
-                if failed["state"] == "error":
-                    break
-                time.sleep(3)
-            check(failed["state"] == "error", "Agent did not report gateway outage.")
-            check(failed["checks"]["kill_switch_active"], "Kill switch was not retained during outage.")
-            input("Restart the isolated vpn-gateway, then press Enter. ")
-            deadline = time.monotonic() + 90
+            deadline = time.monotonic() + 100
             while time.monotonic() < deadline:
                 recovered = operator.request("GET", "/status")
-                if recovered["state"] == "connected":
+                if recovered["state"] == "connected" and recovered["gateway_id"] in {"lab-02", "lab-03"}:
                     break
                 time.sleep(3)
-            check(recovered["state"] == "connected", "Agent did not recover its lab tunnel.")
-            check(operator.request("GET", "/recovery")["attempts"] > 0, "No automatic recovery attempt observed.")
-            print("PASS: opt-in automatic recovery after isolated gateway outage")
+            check(recovered["state"] == "connected" and recovered["gateway_id"] in {"lab-02", "lab-03"},
+                  "Agent did not switch to a standby gateway.")
+            check(recovered["checks"]["kill_switch_active"], "Kill switch was not retained after failover.")
+            check(operator.request("GET", "/recovery")["attempts"] > 0, "No automatic failover attempt observed.")
+            input("Restart the isolated vpn-gateway, then press Enter. ")
+            print("PASS: automatic failover to a standby gateway")
         await_disconnected(operator)
         may_be_connected = False
         check(not operator.request("GET", "/recovery")["enabled"], "Disconnect did not disarm automatic recovery.")

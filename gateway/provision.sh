@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
 umask 077
-mkdir -p /keys/gateway /keys/agent /token
-chmod 0700 /keys/gateway /keys/agent /token
-for role in gateway agent; do
+mkdir -p /keys/gateway /keys/gateway-02 /keys/gateway-03 /keys/agent /token
+chmod 0700 /keys/gateway /keys/gateway-02 /keys/gateway-03 /keys/agent /token
+for role in gateway gateway-02 gateway-03 agent; do
   if [ "${GEOGUARD_ROTATE_KEYS:-0}" = 1 ] || [ ! -s "/keys/$role/private" ]; then
     tmp="$(mktemp "/keys/$role/.private.XXXXXX")"
     wg genkey > "$tmp"
@@ -11,12 +11,17 @@ for role in gateway agent; do
   fi
   chmod 0600 "/keys/$role/private"
 done
-for role in gateway agent; do
-  if [ "$role" = gateway ]; then peer=agent; else peer=gateway; fi
+# Retain the first gateway and client key paths used by existing deployments.
+for role in gateway gateway-02 gateway-03; do
   tmp="$(mktemp "/keys/$role/.peer-public.XXXXXX")"
-  wg pubkey < "/keys/$peer/private" > "$tmp"
+  wg pubkey < /keys/agent/private > "$tmp"
   chmod 0600 "$tmp"
   mv "$tmp" "/keys/$role/peer-public"
+  if [ "$role" = gateway ]; then peer=peer-public; else peer="peer-public-${role#gateway-}"; fi
+  tmp="$(mktemp "/keys/agent/.peer-public.XXXXXX")"
+  wg pubkey < "/keys/$role/private" > "$tmp"
+  chmod 0600 "$tmp"
+  mv "$tmp" "/keys/agent/$peer"
 done
 if [ ! -s /token/token ]; then
   tmp="$(mktemp /token/.token.XXXXXX)"

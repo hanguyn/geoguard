@@ -2,11 +2,12 @@ import { useState } from 'react'
 import type { AxiosInstance } from 'axios'
 import type { Gateway, Role } from '../networkTypes'
 import { networkError } from '../networkApi'
+import { dateTime, fmt, formatProfile, gatewayHealthLabels } from '../networkFormat'
 
 const initial = { id: '', label: '', region: '', city: '', country_code: '', latitude: '', longitude: '', endpoint: '', public_key: '' }
 
-export function NetworkGatewayManager({ api, gateways, role, onChange }: {
-  api: AxiosInstance; gateways: Gateway[]; role: Role; onChange: () => void
+export function NetworkGatewayManager({ api, gateways, activeGatewayId, role, onChange }: {
+  api: AxiosInstance; gateways: Gateway[]; activeGatewayId: string | null; role: Role; onChange: () => void
 }) {
   const [fields, setFields] = useState(initial)
   const [busy, setBusy] = useState(false)
@@ -32,13 +33,18 @@ export function NetworkGatewayManager({ api, gateways, role, onChange }: {
       <h3>Danh sách Gateway</h3>
       {gateways.length === 0 && <p className="net-hint">Chưa có gateway.</p>}
       <div className="net-gateway-list">{gateways.map((gateway) =>
-        <article key={gateway.id} className="net-gateway">
-          <div className="net-section-head"><strong>{gateway.label}</strong><span className={`net-chip ${gateway.status}`}>{gateway.status}</span></div>
+        <article key={gateway.id} className={`net-gateway${gateway.id === activeGatewayId ? ' current' : ''}`}>
+          <div className="net-section-head"><strong>{gateway.label}</strong><div className="net-table-badges">
+            <span className={`net-chip ${gateway.status}`}>{gatewayHealthLabels[gateway.status]}</span>
+            {gateway.id === activeGatewayId ? <span className="net-chip connected">Đang dùng</span> : gateway.available && <span className="net-chip lab">Dự phòng</span>}
+          </div></div>
           <p>{gateway.id} · {gateway.region}{gateway.city ? ` · ${gateway.city}` : ''}</p>
+          {gateway.kind === 'lab' && <div className="net-profile">Netem cấu hình (delay / loss): <strong>{formatProfile(gateway.metrics)}</strong></div>}
           <dl className="net-details compact">
-            <div><dt>Latency</dt><dd>{gateway.metrics?.latency_ms == null ? '—' : `${gateway.metrics.latency_ms} ms`}</dd></div>
-            <div><dt>Packet loss</dt><dd>{gateway.metrics?.packet_loss_pct == null ? '—' : `${gateway.metrics.packet_loss_pct}%`}</dd></div>
-            <div><dt>Tải</dt><dd>{gateway.metrics?.load_pct == null ? '—' : `${gateway.metrics.load_pct}%`}</dd></div>
+            <div><dt>Độ trễ đo</dt><dd>{fmt(gateway.metrics.latency_ms, ' ms')}</dd></div>
+            <div><dt>Mất gói đo</dt><dd>{fmt(gateway.metrics.packet_loss_pct, '%')}</dd></div>
+            <div><dt>Tải Gateway đo</dt><dd>{fmt(gateway.metrics.load_pct, '%')}</dd></div>
+            <div><dt>Thời điểm đo</dt><dd>{dateTime(gateway.metrics.monitored_at)}</dd></div>
           </dl>
           <small>{gateway.reason ?? (gateway.available ? 'Có thể kết nối' : 'Chưa đủ điều kiện kết nối')}</small>
         </article>)}</div>

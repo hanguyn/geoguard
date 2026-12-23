@@ -60,7 +60,7 @@ Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQL
 
 ## Network Lab (WireGuard)
 
-GeoGuard Network Lab tách Control Plane (FastAPI + SQLite) và Data Plane (WireGuard, agent và Linux gateway). Phiên lab truyền tải thực trong môi trường Docker; trình duyệt và mạng của Windows vẫn dùng kết nối hiện tại. Khi chưa có VPS, chỉ Gateway Lab Docker được provision.
+GeoGuard Network Lab tách Control Plane (FastAPI + SQLite) và Data Plane (WireGuard, agent và Linux gateway). Phiên lab truyền tải thực trong môi trường Docker; trình duyệt và mạng của Windows vẫn dùng kết nối hiện tại. Lab có ba WireGuard gateway thực tế với các điều kiện mạng `tc netem`; Routing Engine xếp hạng gateway và tự động chuyển dự phòng khi bật failover. Các gateway trên VPS được bổ sung sau.
 
 Bật toàn bộ lab từ thư mục gốc:
 
@@ -69,7 +69,7 @@ docker compose -f compose.yaml -f compose.network.yaml up -d --build --wait
 docker compose -f compose.yaml -f compose.network.yaml ps -a
 ```
 
-Mở [GeoGuard Docker](http://localhost:8080), chọn **Mạng & VPN**, tạo tài khoản admin đầu tiên từ localhost rồi chọn khu vực Lab Docker. Các phần Overview, Location, VPN, Gateways, Security, Monitoring và Accounts hỗ trợ quản lý kết nối, tra IP/địa chỉ, kiểm tra đường truyền, xem tình trạng gateway, lịch sử và phân quyền.
+Mở [GeoGuard Docker](http://localhost:8080), chọn **Mạng & VPN**, tạo tài khoản admin đầu tiên từ localhost rồi chọn khu vực Lab Docker. Các phần Overview, Location, VPN, Gateways, Security, Monitoring và Accounts hỗ trợ quản lý kết nối, tra IP/địa chỉ, kiểm tra đường truyền, xem tình trạng từng gateway, dashboard biểu đồ, lịch sử chuyển gateway và phân quyền.
 
 Xem [hướng dẫn Network Lab](docs/network-lab.md) để hiểu sáu module, thực hiện demo có kết nối thật và kiểm thử, xoay khóa, bật recovery hoặc chuẩn bị triển khai VPS.
 

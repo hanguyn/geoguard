@@ -15,13 +15,19 @@ from sqlalchemy.exc import IntegrityError
 
 from .database import SessionLocal
 from .network_auth import AuthUser, audit_event, require_admin, require_operator, require_user
-from .network_control_models import NetworkGateway, NetworkMonitoringSnapshot, NetworkSession
+from .network_control_models import (
+    NetworkFailoverEvent, NetworkGateway, NetworkGatewayMonitoringSnapshot, NetworkMonitoringSnapshot,
+    NetworkRecoveryPolicy, NetworkSession,
+)
 from .network_control_schemas import (
     AgentStatus,
     ConnectRequest,
+    FailoverEvent,
     GatewayMetrics,
+    GatewayMonitoringSnapshot,
     GatewayRegistration,
     GatewayView,
+    LAB_IDS,
     MonitoringSnapshot,
     NetworkStatus,
     RecommendationRequest,
@@ -29,6 +35,7 @@ from .network_control_schemas import (
     RecoveryStatus,
     RoutingCandidate,
     RoutingRecommendation,
+    RoutingWeights,
     SecurityVerification,
     valid_gateway_id,
     SessionView,
@@ -38,19 +45,28 @@ router = APIRouter(prefix="/api/network", tags=["Network"])
 logger = logging.getLogger(__name__)
 session_lock = asyncio.Lock()
 METRIC_TTL = timedelta(seconds=60)
-MONITOR_INTERVAL_SECONDS = 10
+MONITOR_INTERVAL_SECONDS = 5
 MONITOR_HISTORY_LIMIT = 720
 SCORE_MAX = 1000
-LAB_ID = "lab-01"
+RECOVERY_ATTEMPT_LIMIT = 3
+RECOVERY_BACKOFF_SECONDS = 5
+RECOVERY_POLICY_ID = 1
 
-LAB_GATEWAY = {
-    "id": LAB_ID,
-    "label": "Docker lab · WireGuard",
-    "region": "LAB",
-    "city": "Docker local",
-    "kind": "lab",
-}
-
+LAB_GATEWAYS = [
+    {
+        "id": gateway_id,
+        "label": f"Docker lab · WireGuard {index:02d}",
+        "region": "LAB",
+        "city": "Docker local",
+        "kind": "lab",
+        "country_code": None,
+        "latitude": None,
+        "longitude": None,
+        "endpoint": None,
+        "public_key": None,
+    }
+    for index, gateway_id in enumerate(LAB_IDS, 1)
+]
 
 class AgentError(Exception):
     pass
@@ -123,7 +139,35 @@ async def read_metrics() -> GatewayMetrics:
         return GatewayMetrics()
 
 
-def to_network_status(status: AgentStatus, metrics: GatewayMetrics) -> NetworkStatus:
+async def read_gateway_metrics(configured_gateway_ids: list[str]) -> list[GatewayMetrics]:
+    try:
+        payload = await agent_request("GET", "/gateways/metrics")
+        raw_metrics = payload.get("gateways")
+        if not isinstance(raw_metrics, list):
+            return []
+        measurements = {}
+        for raw in raw_metrics:
+            try:
+                measured = GatewayMetrics.model_validate(raw)
+                gateway_id = valid_gateway_id(measured.gateway_id)
+            except (ValidationError, ValueError):
+                continue
+            if gateway_id in configured_gateway_ids:
+                measurements[gateway_id] = measured
+        return list(measurements.values())
+    except AgentError:
+        return []
+
+
+async def to_network_status(status: AgentStatus) -> NetworkStatus:
+    metrics, gateway_metrics = await asyncio.gather(
+        read_metrics(), read_gateway_metrics(status.configured_gateway_ids),
+    )
+    # Old one-peer agents lack the discovery endpoint. Do not substitute a
+    # single active-tunnel observation into a multi-peer ranking.
+    if not gateway_metrics and len(status.configured_gateway_ids) == 1:
+        if metrics.gateway_id == status.configured_gateway_ids[0]:
+            gateway_metrics = [metrics]
     return NetworkStatus(
         available=True,
         state=status.state,
@@ -133,6 +177,7 @@ def to_network_status(status: AgentStatus, metrics: GatewayMetrics) -> NetworkSt
         rx_bytes=status.rx_bytes,
         tx_bytes=status.tx_bytes,
         metrics=metrics,
+        gateway_metrics=gateway_metrics,
         reason=status.error or None,
         scope=status.scope,
         checks=status.checks,
@@ -144,30 +189,48 @@ async def observe_status() -> NetworkStatus:
         status = parse_status(await agent_request("GET", "/status"))
     except AgentError as exc:
         return NetworkStatus(available=False, state="unavailable", reason=str(exc))
-    return to_network_status(status, await read_metrics())
+    return await to_network_status(status)
 
 
 def list_inventory() -> list[NetworkGateway]:
-    # Lazy, idempotent initialization supports existing databases and concurrent requests.
+    # Reserve Docker IDs and preserve any previously registered remote plan by
+    # moving its inventory record to a deterministic unused ID. The initial
+    # INSERT acquires the SQLite write lock before checking for a collision.
     with SessionLocal.begin() as session:
-        session.execute(insert(NetworkGateway).values(**LAB_GATEWAY).on_conflict_do_nothing())
+        for entry in LAB_GATEWAYS:
+            statement = insert(NetworkGateway).values(**entry).on_conflict_do_nothing()
+            session.execute(statement)
+            gateway = session.get(NetworkGateway, entry["id"])
+            if gateway.kind == "lab":
+                continue
+            base = f"{gateway.id}-remote"
+            alias = base
+            index = 2
+            while session.get(NetworkGateway, alias) is not None:
+                alias = f"{base}-{index}"
+                index += 1
+            gateway.id = alias
+            session.flush()
+            session.execute(statement)
     with SessionLocal() as session:
         return list(session.scalars(select(NetworkGateway).order_by(NetworkGateway.id)))
 
 
 def gateway_view(gateway: NetworkGateway, status: NetworkStatus, now: datetime) -> GatewayView:
-    metrics = status.metrics if status.metrics.gateway_id == gateway.id else GatewayMetrics()
+    metrics = next((item for item in status.gateway_metrics if item.gateway_id == gateway.id), GatewayMetrics())
     if gateway.id not in status.configured_gateway_ids:
-        health = "unavailable" if gateway.kind == "lab" and not status.available else "planned"
-        reason = "VPN agent chưa kết nối." if health == "unavailable" else "Gateway chưa được cung cấp cho VPN agent."
+        health = "unavailable" if gateway.kind == "lab" else "planned"
+        reason = "Gateway lab chưa được agent xác nhận cấu hình." if health == "unavailable" else "Gateway chưa được cung cấp cho VPN agent."
     elif not status.available:
         health, reason = "unavailable", "Chưa nhận được trạng thái từ VPN agent."
-    elif metrics.monitored_at is None or (metrics.latency_ms is None and metrics.packet_loss_pct is None):
+    elif metrics.monitored_at is None:
         health, reason = "unavailable", "Chưa có phép đo tình trạng gateway."
     elif not -timedelta(seconds=5) <= now - metrics.monitored_at <= METRIC_TTL:
         health, reason = "stale", "Số liệu gateway đã cũ hoặc có thời gian không hợp lệ."
-    elif metrics.packet_loss_pct is not None and metrics.packet_loss_pct >= 100:
-        health, reason = "unhealthy", "Phép đo gateway cho biết mất toàn bộ gói tin."
+    elif metrics.healthy is False or (metrics.packet_loss_pct is not None and metrics.packet_loss_pct >= 100):
+        health, reason = "unhealthy", "Phép đo mới nhất cho thấy gateway không phản hồi bình thường."
+    elif metrics.latency_ms is None and metrics.packet_loss_pct is None:
+        health, reason = "unavailable", "Chưa có phép đo tình trạng gateway."
     else:
         health, reason = "healthy", "Gateway được cấu hình và có số liệu đo kết nối mới."
 
@@ -239,7 +302,7 @@ def recommend(gateways: list[GatewayView], request: RecommendationRequest) -> Ro
     return RoutingRecommendation(selected_gateway_id=selected, candidates=candidates)
 
 
-def check_gateway(status: NetworkStatus, request: ConnectRequest) -> str:
+def check_gateway(status: NetworkStatus, request: ConnectRequest) -> GatewayView:
     if not status.available:
         raise HTTPException(503, status.reason)
     gateways = inventory_views(status)
@@ -247,14 +310,16 @@ def check_gateway(status: NetworkStatus, request: ConnectRequest) -> str:
         gateway = next((item for item in gateways if item.id == request.gateway_id), None)
         if gateway is None:
             raise HTTPException(404, "Gateway chưa được đăng ký.")
+        if request.region is not None and gateway.region != request.region:
+            raise HTTPException(409, "Gateway không thuộc khu vực đã chọn.")
         if not gateway.available:
             raise HTTPException(409, gateway.reason)
-        return gateway.id
+        return gateway
 
-    selection = recommend(gateways, RecommendationRequest(region=request.region)).selected_gateway_id
+    selection = recommend(gateways, RecommendationRequest(region=request.region, weights=request.weights or RoutingWeights())).selected_gateway_id
     if selection is None:
         raise HTTPException(409, "Không có gateway đang hoạt động phù hợp với khu vực đã chọn.")
-    return selection
+    return next(item for item in gateways if item.id == selection)
 
 
 def record_session(status: NetworkStatus, force_new: bool = False) -> None:
@@ -277,30 +342,25 @@ def record_session(status: NetworkStatus, force_new: bool = False) -> None:
             ))
 
 
+def clean_metrics(measured: GatewayMetrics, now: datetime) -> GatewayMetrics:
+    if (measured.gateway_id is None or measured.monitored_at is None
+            or not -timedelta(seconds=5) <= now - measured.monitored_at <= METRIC_TTL):
+        return GatewayMetrics()
+    return measured.model_copy(update={
+        "gateway_id": valid_gateway_id(measured.gateway_id),
+        "monitored_at": measured.monitored_at.astimezone(timezone.utc),
+        "cpu_scope": measured.cpu_scope if measured.cpu_scope in ("agent", "gateway") else None,
+        "memory_scope": measured.memory_scope if measured.memory_scope in ("agent", "gateway") else None,
+        "measurement_scope": measured.measurement_scope if measured.measurement_scope == "local_lab" else None,
+        "probe_kind": measured.probe_kind if measured.probe_kind in ("tunnel", "underlay") else None,
+    })
+
+
 def record_monitoring_snapshot(status: NetworkStatus) -> None:
     now = datetime.now(timezone.utc)
-    measured = status.metrics
     metrics = GatewayMetrics()
-    if (status.available and measured.gateway_id is not None
-            and measured.gateway_id in status.configured_gateway_ids
-            and measured.monitored_at is not None
-            and -timedelta(seconds=5) <= now - measured.monitored_at <= METRIC_TTL):
-        metrics = GatewayMetrics(
-            gateway_id=valid_gateway_id(measured.gateway_id),
-            latency_ms=measured.latency_ms,
-            packet_loss_pct=measured.packet_loss_pct,
-            load_pct=measured.load_pct,
-            bandwidth_mbps=measured.bandwidth_mbps,
-            monitored_at=measured.monitored_at.astimezone(timezone.utc),
-            cpu_percent=measured.cpu_percent,
-            memory_percent=measured.memory_percent,
-            throughput_mbps=measured.throughput_mbps,
-            active_connections=measured.active_connections,
-            cpu_scope=measured.cpu_scope if measured.cpu_scope in ("agent", "gateway") else None,
-            memory_scope=measured.memory_scope if measured.memory_scope in ("agent", "gateway") else None,
-            measurement_scope=measured.measurement_scope if measured.measurement_scope == "local_lab" else None,
-            probe_kind=measured.probe_kind if measured.probe_kind in ("tunnel", "underlay") else None,
-        )
+    if status.available and status.metrics.gateway_id in status.configured_gateway_ids:
+        metrics = clean_metrics(status.metrics, now)
     gateway_id = valid_gateway_id(status.gateway_id) if status.available else None
     data = metrics.model_dump(mode="json", exclude_none=True)
     with SessionLocal.begin() as session:
@@ -317,6 +377,30 @@ def record_monitoring_snapshot(status: NetworkStatus) -> None:
             session.execute(delete(NetworkMonitoringSnapshot).where(NetworkMonitoringSnapshot.id <= cutoff))
 
 
+def record_gateway_monitoring(status: NetworkStatus) -> None:
+    now = datetime.now(timezone.utc)
+    gateways = [item for item in inventory_views(status) if item.kind == "lab" or item.id in status.configured_gateway_ids]
+    with SessionLocal.begin() as session:
+        for gateway in gateways:
+            data = clean_metrics(gateway.metrics, now).model_dump(mode="json", exclude_none=True)
+            recent = select(NetworkGatewayMonitoringSnapshot).where(
+                NetworkGatewayMonitoringSnapshot.gateway_id == gateway.id,
+            ).order_by(NetworkGatewayMonitoringSnapshot.id.desc())
+            last = session.scalar(recent.limit(1))
+            if last and (last.state, last.metrics) == (gateway.status, data):
+                continue
+            session.add(NetworkGatewayMonitoringSnapshot(
+                gateway_id=gateway.id, observed_at=now, state=gateway.status, metrics=data,
+            ))
+            session.flush()
+            oldest = session.scalar(recent.offset(MONITOR_HISTORY_LIMIT).limit(1))
+            if oldest is not None:
+                session.execute(delete(NetworkGatewayMonitoringSnapshot).where(
+                    NetworkGatewayMonitoringSnapshot.gateway_id == gateway.id,
+                    NetworkGatewayMonitoringSnapshot.id <= oldest.id,
+                ))
+
+
 async def monitor_network() -> None:
     """Observe actual agent state independently of open browser sessions."""
     while True:
@@ -325,6 +409,8 @@ async def monitor_network() -> None:
                 status = await observe_status()
                 record_session(status)
                 record_monitoring_snapshot(status)
+                record_gateway_monitoring(status)
+                await reconcile_recovery(status)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -335,7 +421,7 @@ async def monitor_network() -> None:
 
 async def apply_agent_action(path: str, body: dict | None = None) -> NetworkStatus:
     status = parse_status(await agent_request("POST", path, body=body))
-    result = to_network_status(status, await read_metrics())
+    result = await to_network_status(status)
     record_session(result, force_new=path == "/reconnect")
     return result
 
@@ -399,6 +485,21 @@ def monitoring_history(limit: int = Query(default=100, ge=1, le=MONITOR_HISTORY_
         ) for record in records]
 
 
+@router.get("/monitoring/gateways/history", response_model=list[GatewayMonitoringSnapshot])
+def gateway_monitoring_history(
+    limit: int = Query(default=100, ge=1, le=MONITOR_HISTORY_LIMIT),
+    user: AuthUser = Depends(require_user),
+):
+    with SessionLocal() as session:
+        records = session.scalars(select(NetworkGatewayMonitoringSnapshot).order_by(
+            NetworkGatewayMonitoringSnapshot.id.desc()).limit(limit))
+        return [GatewayMonitoringSnapshot(
+            state=record.state, gateway_id=record.gateway_id,
+            observed_at=record.observed_at.replace(tzinfo=timezone.utc),
+            metrics=GatewayMetrics.model_validate(record.metrics),
+        ) for record in records]
+
+
 @router.get("/routing/recommend", response_model=RoutingRecommendation)
 async def recommend_default(region: str | None = None, user: AuthUser = Depends(require_user)):
     try:
@@ -420,20 +521,28 @@ async def connect_gateway(request: ConnectRequest, user: AuthUser, reconnect: bo
         async with session_lock:
             observed = await observe_status()
             if reconnect and gateway_id is None and request.region is None and observed.gateway_id:
-                request = ConnectRequest(gateway_id=observed.gateway_id)
-            gateway_id = check_gateway(observed, request)
+                request = request.model_copy(update={"gateway_id": observed.gateway_id})
+            weights = request.weights or (stored_weights() if reconnect else RoutingWeights())
+            request = request.model_copy(update={"weights": weights})
+            gateway = check_gateway(observed, request)
+            gateway_id = gateway.id
             if observed.state == "connected" and not reconnect:
                 if observed.gateway_id != gateway_id:
                     raise HTTPException(409, "Hãy dùng chức năng kết nối lại để đổi gateway đang hoạt động.")
                 record_session(observed)
+                remember_connection(gateway, weights, reset_attempts=False)
                 audit_event(user, operation, "success", gateway_id)
                 return observed
             if observed.state == "connecting":
                 raise HTTPException(409, "VPN agent đang xử lý kết nối. Hãy thử lại.")
+            # An explicitly initiated switch has priority over automatic recovery.
+            # A failed manual request must not arm a new automatic session.
+            suspend_recovery("Người dùng bắt đầu thao tác kết nối mới.", disable=False)
             action = "/reconnect" if reconnect else "/connect"
             result = await apply_agent_action(action, {"gateway_id": gateway_id})
             if result.state != "connected" or result.gateway_id != gateway_id:
                 raise AgentError(result.reason or "VPN agent chưa xác nhận tunnel đã kết nối.")
+            remember_connection(gateway, weights, reset_attempts=True)
     except HTTPException:
         audit_event(user, operation, "failure", gateway_id)
         raise
@@ -459,6 +568,7 @@ async def reconnect(request: ConnectRequest, user: AuthUser = Depends(require_op
 async def disconnect(user: AuthUser = Depends(require_operator)):
     try:
         async with session_lock:
+            suspend_recovery("Người dùng ngắt kết nối.", disable=True)
             result = await apply_agent_action("/disconnect")
             if result.state != "disconnected":
                 raise AgentError(result.reason or "VPN agent chưa xác nhận đã ngắt kết nối.")
@@ -470,7 +580,7 @@ async def disconnect(user: AuthUser = Depends(require_operator)):
 
 
 def verify_location(state: str | None, gateway_id: str | None, observation: dict | None, requested: bool) -> dict:
-    if gateway_id == LAB_ID:
+    if gateway_id in LAB_IDS:
         return {"status": "unknown", "detail": "Gateway Docker lab dùng đường ra Internet của máy chủ và không được gắn quốc gia đích."}
     if state != "connected" or gateway_id is None:
         return {"status": "unknown", "detail": "Chưa có kết nối VPN được xác nhận để kiểm tra vị trí."}
@@ -529,34 +639,240 @@ async def security_verify(response: Response, public_ip: bool = False, user: Aut
     return result
 
 
-def parse_recovery(payload: dict) -> RecoveryStatus:
+def utc_datetime(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def recovery_policy(session) -> NetworkRecoveryPolicy:
+    policy = session.get(NetworkRecoveryPolicy, RECOVERY_POLICY_ID)
+    if policy is not None:
+        return policy
+    session.execute(insert(NetworkRecoveryPolicy).values(
+        id=RECOVERY_POLICY_ID, enabled=False, weights=RoutingWeights().model_dump(),
+        attempts=0, consecutive_failures=0,
+    ).on_conflict_do_nothing())
+    return session.get(NetworkRecoveryPolicy, RECOVERY_POLICY_ID)
+
+
+def stored_weights() -> RoutingWeights:
+    with SessionLocal.begin() as session:
+        return RoutingWeights.model_validate(recovery_policy(session).weights)
+
+
+def reset_retry(policy: NetworkRecoveryPolicy, reset_attempts: bool = True) -> None:
+    policy.consecutive_failures = 0
+    policy.next_attempt_at = None
+    policy.no_candidate_at = None
+    if reset_attempts:
+        policy.attempts = 0
+        policy.last_attempt_at = None
+
+
+def finish_event(event: NetworkFailoverEvent, outcome: str, reason: str, now: datetime) -> None:
+    event.finished_at = now
+    event.duration_ms = max(0, round((now - utc_datetime(event.started_at)).total_seconds() * 1000))
+    event.outcome = outcome
+    event.reason = reason
+
+
+def pending_event(session) -> NetworkFailoverEvent | None:
+    return session.scalar(select(NetworkFailoverEvent).where(
+        NetworkFailoverEvent.outcome == "pending",
+    ).order_by(NetworkFailoverEvent.started_at.desc()).limit(1))
+
+
+def suspend_recovery(reason: str, disable: bool) -> None:
+    with SessionLocal.begin() as session:
+        policy = recovery_policy(session)
+        if disable:
+            policy.enabled = False
+        policy.gateway_id = None
+        policy.region = None
+        reset_retry(policy, reset_attempts=False)
+        pending = pending_event(session)
+        if pending:
+            finish_event(pending, "interrupted", reason, datetime.now(timezone.utc))
+
+
+def remember_connection(gateway: GatewayView, weights: RoutingWeights, reset_attempts: bool) -> None:
+    with SessionLocal.begin() as session:
+        policy = recovery_policy(session)
+        if reset_attempts or policy.gateway_id != gateway.id:
+            reset_retry(policy)
+        policy.gateway_id = gateway.id
+        policy.region = gateway.region
+        policy.weights = weights.model_dump()
+
+
+def event_view(record: NetworkFailoverEvent | None) -> FailoverEvent | None:
+    if record is None:
+        return None
+    return FailoverEvent(
+        id=record.id, source_gateway_id=record.source_gateway_id, target_gateway_id=record.target_gateway_id,
+        started_at=utc_datetime(record.started_at),
+        finished_at=utc_datetime(record.finished_at) if record.finished_at else None,
+        duration_ms=record.duration_ms, outcome=record.outcome, reason=record.reason,
+    )
+
+
+def recovery_status() -> RecoveryStatus:
+    with SessionLocal.begin() as session:
+        policy = recovery_policy(session)
+        last = session.scalar(select(NetworkFailoverEvent).order_by(NetworkFailoverEvent.started_at.desc()).limit(1))
+        reason = None
+        if policy.enabled and policy.gateway_id is None:
+            reason = "Chờ phiên WireGuard được xác nhận trước khi tự động khôi phục."
+        elif policy.enabled and policy.consecutive_failures >= RECOVERY_ATTEMPT_LIMIT:
+            reason = "Đã hết số lần thử. Hãy kết nối thủ công hoặc bật lại tự động khôi phục."
+        return RecoveryStatus(
+            available=True, enabled=policy.enabled, armed=policy.enabled and policy.gateway_id is not None,
+            attempts=policy.attempts, last_attempt_at=utc_datetime(policy.last_attempt_at) if policy.last_attempt_at else None,
+            weights=RoutingWeights.model_validate(policy.weights), region=policy.region,
+            last_event=event_view(last), reason=reason,
+        )
+
+
+def reconcile_pending_event(status: NetworkStatus) -> bool:
+    """Resolve one persisted attempt from authoritative agent state, including after restart."""
+    if not status.available or status.state == "connecting":
+        return False
+    now = datetime.now(timezone.utc)
+    with SessionLocal.begin() as session:
+        event = pending_event(session)
+        if event is None:
+            return False
+        policy = recovery_policy(session)
+        if status.state == "connected" and status.gateway_id == event.target_gateway_id:
+            finish_event(event, "success", "Agent xác nhận tunnel đã kết nối với gateway đích.", now)
+            policy.gateway_id = status.gateway_id
+            reset_retry(policy, reset_attempts=False)
+            # Avoid immediately switching again after a successful recovery.
+            policy.next_attempt_at = now + timedelta(seconds=RECOVERY_BACKOFF_SECONDS)
+        elif status.state == "error" and status.gateway_id in (event.source_gateway_id, event.target_gateway_id):
+            finish_event(event, "failure", "Agent chưa xác nhận tunnel đã khôi phục.", now)
+            policy.gateway_id = status.gateway_id
+            policy.next_attempt_at = now + timedelta(
+                seconds=RECOVERY_BACKOFF_SECONDS * 2 ** max(0, policy.consecutive_failures - 1),
+            )
+        else:
+            finish_event(event, "interrupted", "Trạng thái agent thay đổi ngoài lần khôi phục đang theo dõi.", now)
+            policy.enabled = False
+            policy.gateway_id = None
+            policy.region = None
+            reset_retry(policy, reset_attempts=False)
+        return True
+
+
+async def reconcile_recovery(status: NetworkStatus) -> None:
+    """Select a healthy standby without bypassing the agent's kill switch.
+
+    Called only while holding session_lock, so manual commands and the monitor
+    cannot initiate overlapping actions. Persist intent before the agent call.
+    """
+    if not status.available or status.state == "connecting":
+        return
+    reconcile_pending_event(status)
+    now = datetime.now(timezone.utc)
+    with SessionLocal.begin() as session:
+        policy = recovery_policy(session)
+        if policy.gateway_id is not None and (status.state == "disconnected" or status.gateway_id != policy.gateway_id):
+            # The agent restarted or an external command changed its connection.
+            # Never silently arm a different session using a previous opt-in.
+            policy.enabled = False
+            policy.gateway_id = None
+            policy.region = None
+            reset_retry(policy, reset_attempts=False)
+            return
+        if (not policy.enabled or policy.gateway_id is None or status.state != "error"
+                or status.checks.get("kill_switch_active") is not True
+                or policy.consecutive_failures >= RECOVERY_ATTEMPT_LIMIT
+                or (policy.next_attempt_at and utc_datetime(policy.next_attempt_at) > now)):
+            return
+        failed_id = policy.gateway_id
+        recommendation = RecommendationRequest(region=policy.region, weights=RoutingWeights.model_validate(policy.weights))
+
+    ranking = recommend(inventory_views(status), recommendation)
+    # Prefer a different viable peer. Only reconnect the failed peer if it is
+    # measured healthy and no eligible standby exists in the selected region.
+    eligible = [item.gateway_id for item in ranking.candidates if item.eligible]
+    target_id = next((gateway_id for gateway_id in eligible if gateway_id != failed_id), None)
+    if target_id is None and failed_id in eligible:
+        target_id = failed_id
+
+    with SessionLocal.begin() as session:
+        policy = recovery_policy(session)
+        if target_id is None:
+            if policy.no_candidate_at is None:
+                policy.no_candidate_at = now
+                session.add(NetworkFailoverEvent(
+                    id=str(uuid4()), source_gateway_id=failed_id, target_gateway_id=None,
+                    started_at=now, finished_at=now, duration_ms=0, outcome="no_candidate",
+                    reason="Chưa có gateway phù hợp với số liệu mới. Agent đang giữ kill switch.",
+                ))
+            return
+        policy.no_candidate_at = None
+        policy.attempts += 1
+        policy.consecutive_failures += 1
+        policy.last_attempt_at = now
+        policy.next_attempt_at = now + timedelta(
+            seconds=RECOVERY_BACKOFF_SECONDS * 2 ** (policy.consecutive_failures - 1),
+        )
+        session.add(NetworkFailoverEvent(
+            id=str(uuid4()), source_gateway_id=failed_id, target_gateway_id=target_id,
+            started_at=now, outcome="pending",
+            reason="Chọn gateway theo trọng số và phép đo hiện có để khôi phục tunnel.",
+        ))
+
     try:
-        result = RecoveryStatus.model_validate({**payload, "available": True})
-        if result.enabled is None or result.attempts is None:
-            raise ValueError("missing recovery status")
-        return result
-    except (ValidationError, ValueError) as exc:
-        raise AgentError("VPN agent trả về chính sách khôi phục không hợp lệ.") from exc
+        result = await apply_agent_action("/reconnect", {"gateway_id": target_id})
+    except AgentError:
+        # The request may have reached the agent. Retain the pending event until
+        # the next authoritative status rather than guessing the outcome.
+        return
+    reconcile_pending_event(result)
+
+
+@router.get("/failover/events", response_model=list[FailoverEvent])
+def failover_events(limit: int = Query(default=100, ge=1, le=720), user: AuthUser = Depends(require_user)):
+    with SessionLocal() as session:
+        records = session.scalars(select(NetworkFailoverEvent).order_by(
+            NetworkFailoverEvent.started_at.desc()).limit(limit))
+        return [event_view(record) for record in records]
 
 
 @router.get("/recovery", response_model=RecoveryStatus)
 async def read_recovery(user: AuthUser = Depends(require_user)):
-    try:
-        return parse_recovery(await agent_request("GET", "/recovery"))
-    except AgentError as exc:
-        return RecoveryStatus(available=False, reason=str(exc))
+    # The policy is owned by the Control Plane, so it remains visible when the
+    # agent is unreachable. No agent request can implicitly change this opt-in.
+    return recovery_status()
 
 
 @router.post("/recovery", response_model=RecoveryStatus)
 async def update_recovery(request: RecoveryRequest, user: AuthUser = Depends(require_operator)):
     action = "network.recovery.enable" if request.enabled else "network.recovery.disable"
-    try:
-        async with session_lock:
-            result = parse_recovery(await agent_request("POST", "/recovery", request.model_dump()))
-            if result.enabled != request.enabled:
-                raise AgentError("VPN agent chưa xác nhận chính sách khôi phục.")
-    except AgentError as exc:
-        audit_event(user, action, "failure")
-        raise HTTPException(503, str(exc)) from exc
+    async with session_lock:
+        if request.enabled:
+            status = await observe_status()
+            reconcile_pending_event(status)
+            connected_gateway = next((item for item in inventory_views(status) if item.id == status.gateway_id), None)
+            with SessionLocal.begin() as session:
+                policy = recovery_policy(session)
+                if not policy.enabled or policy.consecutive_failures >= RECOVERY_ATTEMPT_LIMIT:
+                    reset_retry(policy)
+                if status.available and status.state == "connected" and connected_gateway is not None:
+                    policy.gateway_id = connected_gateway.id
+                    policy.region = connected_gateway.region
+                elif status.state == "disconnected" or (status.available and policy.gateway_id != status.gateway_id):
+                    policy.gateway_id = None
+                    policy.region = None
+                policy.enabled = True
+        else:
+            with SessionLocal.begin() as session:
+                policy = recovery_policy(session)
+                policy.enabled = False
+                reset_retry(policy, reset_attempts=False)
+                pending = pending_event(session)
+                if pending:
+                    finish_event(pending, "interrupted", "Người dùng tắt tự động khôi phục.", datetime.now(timezone.utc))
     audit_event(user, action, "success")
-    return result
+    return recovery_status()

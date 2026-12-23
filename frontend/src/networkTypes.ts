@@ -5,6 +5,7 @@ export type AuthStatus = { configured: boolean; user: User | null }
 export type AuthResponse = { token: string; user: User }
 
 export type Metrics = {
+  gateway_id?: string | null
   latency_ms: number | null
   packet_loss_pct: number | null
   load_pct: number | null
@@ -18,6 +19,9 @@ export type Metrics = {
   memory_scope?: string | null
   measurement_scope?: string | null
   probe_kind?: string | null
+  configured_delay_ms?: number | null
+  configured_loss_pct?: number | null
+  healthy?: boolean | null
 }
 
 export type Gateway = {
@@ -46,6 +50,7 @@ export type NetworkState = {
   tx_bytes: number | null
   metrics: Metrics | null
   reason: string | null
+  checks?: { kill_switch_active?: boolean; interface_exists?: boolean }
 }
 export type Candidate = {
   gateway_id: string
@@ -63,5 +68,28 @@ export type SessionRecord = { id: number | string; gateway_id: string; started_a
 export type AuditRecord = { id: number; created_at: string; actor_username: string | null; action: string; outcome: string; subject: string | null }
 export type IPInspection = { public_ip: string; city: string | null; region: string | null; country: string | null; country_code: string | null; isp: string | null; organization: string | null; asn: number | null; coordinates: Coordinates; classification: string; classification_evidence: string; source: string; checked_at: string }
 export type Place = { display_name: string; lat: number; lon: number; country_code: string | null }
-export type RecoveryStatus = { available: boolean; enabled: boolean | null; attempts: number | null; last_attempt_at: string | null; armed: boolean | null; reason: string | null }
+export type FailoverOutcome = 'pending' | 'success' | 'failure' | 'no_candidate' | 'interrupted'
+export type FailoverEvent = {
+  id: string | number
+  source_gateway_id: string
+  target_gateway_id: string | null
+  started_at: string
+  finished_at: string | null
+  duration_ms: number | null
+  outcome: FailoverOutcome
+  reason: string | null
+}
+export type RecoveryStatus = {
+  available: boolean
+  enabled: boolean | null
+  attempts: number | null
+  last_attempt_at: string | null
+  armed: boolean | null
+  reason: string | null
+  last_event?: FailoverEvent | null
+  weights?: Weights | null
+  region?: string | null
+}
 export type MonitoringSample = { state: string; gateway_id: string | null; observed_at: string; metrics: Metrics }
+
+export type GatewayMonitoringSample = { state: Gateway["status"]; gateway_id: string; observed_at: string; metrics: Metrics }

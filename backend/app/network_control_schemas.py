@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 
 GatewayHealth = Literal["healthy", "unhealthy", "unavailable", "planned", "stale"]
 AgentState = Literal["disconnected", "connecting", "connected", "error", "unavailable"]
+LAB_IDS = ("lab-01", "lab-02", "lab-03")
 
 
 def normalize_region(value: str | None) -> str | None:
@@ -115,8 +116,8 @@ class GatewayRegistration(BaseModel):
     def coordinate_pair(self) -> "GatewayRegistration":
         if (self.latitude is None) != (self.longitude is None):
             raise ValueError("Cần cung cấp cả vĩ độ và kinh độ.")
-        if self.id == "lab-01":
-            raise ValueError("Mã lab-01 dành riêng cho môi trường Docker.")
+        if self.id in LAB_IDS:
+            raise ValueError("Mã gateway này dành riêng cho môi trường Docker.")
         return self
 
 
@@ -136,6 +137,9 @@ class GatewayMetrics(BaseModel):
     memory_scope: str | None = None
     measurement_scope: str | None = None
     probe_kind: str | None = None
+    configured_delay_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    configured_loss_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    healthy: bool | None = None
 
 
 class AgentStatus(BaseModel):
@@ -160,6 +164,7 @@ class NetworkStatus(BaseModel):
     rx_bytes: int | None = None
     tx_bytes: int | None = None
     metrics: GatewayMetrics = Field(default_factory=GatewayMetrics)
+    gateway_metrics: list[GatewayMetrics] = Field(default_factory=list)
     reason: str | None = None
     scope: str | None = None
     checks: dict[str, Any] = Field(default_factory=dict)
@@ -168,6 +173,13 @@ class NetworkStatus(BaseModel):
 class MonitoringSnapshot(BaseModel):
     state: AgentState
     gateway_id: str | None
+    observed_at: AwareDatetime
+    metrics: GatewayMetrics
+
+
+class GatewayMonitoringSnapshot(BaseModel):
+    state: GatewayHealth
+    gateway_id: str
     observed_at: AwareDatetime
     metrics: GatewayMetrics
 
@@ -232,6 +244,7 @@ class ConnectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     gateway_id: str | None = None
     region: str | None = None
+    weights: RoutingWeights | None = None
 
     @field_validator("gateway_id")
     @classmethod
@@ -242,13 +255,6 @@ class ConnectRequest(BaseModel):
     @classmethod
     def region_format(cls, value: str | None) -> str | None:
         return normalize_region(value)
-
-    @model_validator(mode="after")
-    def one_target(self) -> "ConnectRequest":
-        if self.gateway_id is not None and self.region is not None:
-            raise ValueError("Chọn gateway cụ thể hoặc khu vực.")
-        return self
-
 
 class SecurityVerification(BaseModel):
     available: bool
@@ -273,10 +279,24 @@ class RecoveryRequest(BaseModel):
     enabled: bool
 
 
+class FailoverEvent(BaseModel):
+    id: str
+    source_gateway_id: str
+    target_gateway_id: str | None
+    started_at: AwareDatetime
+    finished_at: AwareDatetime | None = None
+    duration_ms: int | None = Field(default=None, ge=0)
+    outcome: Literal["pending", "success", "failure", "no_candidate", "interrupted"]
+    reason: str
+
+
 class RecoveryStatus(BaseModel):
     available: bool
     enabled: bool | None = None
     attempts: int | None = Field(default=None, ge=0)
     last_attempt_at: AwareDatetime | None = None
     armed: bool | None = None
+    weights: RoutingWeights | None = None
+    region: str | None = None
+    last_event: FailoverEvent | None = None
     reason: str | None = None

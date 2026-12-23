@@ -7,16 +7,22 @@ services:
     network_mode: none
     volumes:
       - vpn-gateway-keys:/keys/gateway
+      - vpn-gateway-02-keys:/keys/gateway-02
+      - vpn-gateway-03-keys:/keys/gateway-03
       - vpn-agent-keys:/keys/agent
       - vpn-agent-token:/token
-  vpn-gateway:
+  vpn-gateway: &lab-gateway
     image: geoguard-vpn-gateway:latest
     build: ./gateway
     cap_add: [NET_ADMIN]
     sysctls:
       net.ipv4.ip_forward: "1"
     environment:
+      GEOGUARD_GATEWAY_ID: lab-01
       GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.10
+      GEOGUARD_AGENT_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
+      GEOGUARD_DELAY_MS: "20"
+      GEOGUARD_LOSS_PCT: "0"
     volumes:
       - vpn-gateway-keys:/keys:ro
     networks:
@@ -30,6 +36,32 @@ services:
       interval: 5s
       timeout: 4s
       retries: 8
+  vpn-gateway-02:
+    <<: *lab-gateway
+    environment:
+      GEOGUARD_GATEWAY_ID: lab-02
+      GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.11
+      GEOGUARD_AGENT_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
+      GEOGUARD_DELAY_MS: "80"
+      GEOGUARD_LOSS_PCT: "2"
+    volumes:
+      - vpn-gateway-02-keys:/keys:ro
+    networks:
+      vpn-underlay:
+        ipv4_address: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.11
+  vpn-gateway-03:
+    <<: *lab-gateway
+    environment:
+      GEOGUARD_GATEWAY_ID: lab-03
+      GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.12
+      GEOGUARD_AGENT_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
+      GEOGUARD_DELAY_MS: "150"
+      GEOGUARD_LOSS_PCT: "5"
+    volumes:
+      - vpn-gateway-03-keys:/keys:ro
+    networks:
+      vpn-underlay:
+        ipv4_address: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.12
   vpn-agent:
     build: ./agent
     image: geoguard-vpn-agent:latest
@@ -40,6 +72,8 @@ services:
       net.ipv6.conf.default.disable_ipv6: "1"
     environment:
       GEOGUARD_GATEWAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.10
+      GEOGUARD_GATEWAY_02_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.11
+      GEOGUARD_GATEWAY_03_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.12
       GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
       GEOGUARD_CONTROL_IP: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.20
       GEOGUARD_CONTROL_SUBNET: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.0/24
@@ -56,7 +90,11 @@ services:
       vpn-provision:
         condition: service_completed_successfully
       vpn-gateway:
-        condition: service_healthy
+        condition: service_started
+      vpn-gateway-02:
+        condition: service_started
+      vpn-gateway-03:
+        condition: service_started
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS --max-time 3 http://$${GEOGUARD_CONTROL_IP}:8090/health >/dev/null"]
       interval: 5s
@@ -77,6 +115,8 @@ services:
         condition: service_healthy
 volumes:
   vpn-gateway-keys:
+  vpn-gateway-02-keys:
+  vpn-gateway-03-keys:
   vpn-agent-keys:
   vpn-agent-token:
 networks:

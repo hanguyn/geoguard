@@ -40,3 +40,41 @@ class NetworkMonitoringSnapshot(Base):
     state: Mapped[str] = mapped_column(String(16))
     gateway_id: Mapped[str | None] = mapped_column(String(32))
     metrics: Mapped[dict] = mapped_column(JSON)
+
+
+class NetworkGatewayMonitoringSnapshot(Base):
+    __tablename__ = "network_gateway_monitoring_snapshots"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    gateway_id: Mapped[str] = mapped_column(String(32), index=True)
+    observed_at: Mapped[datetime]
+    state: Mapped[str] = mapped_column(String(16))
+    metrics: Mapped[dict] = mapped_column(JSON)
+
+
+class NetworkRecoveryPolicy(Base):
+    __tablename__ = "network_recovery_policy"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    gateway_id: Mapped[str | None] = mapped_column(String(32))
+    region: Mapped[str | None] = mapped_column(String(24))
+    weights: Mapped[dict] = mapped_column(JSON)
+    attempts: Mapped[int] = mapped_column(default=0)
+    consecutive_failures: Mapped[int] = mapped_column(default=0)
+    last_attempt_at: Mapped[datetime | None]
+    next_attempt_at: Mapped[datetime | None]
+    no_candidate_at: Mapped[datetime | None]
+
+
+class NetworkFailoverEvent(Base):
+    __tablename__ = "network_failover_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source_gateway_id: Mapped[str] = mapped_column(String(32))
+    target_gateway_id: Mapped[str | None] = mapped_column(String(32))
+    started_at: Mapped[datetime] = mapped_column(index=True)
+    finished_at: Mapped[datetime | None]
+    duration_ms: Mapped[int | None]
+    outcome: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(String(256))

@@ -2,7 +2,7 @@
 
 ## Phạm vi và cách vận hành
 
-GeoGuard gồm hai mặt phẳng. Control Plane chạy FastAPI và lưu tài khoản, đăng ký Gateway, phiên quan sát được cùng nhật ký kiểm soát truy cập trong SQLite. Data Plane chạy WireGuard thật trong hai container Linux chuyên biệt. Nginx phục vụ giao diện và chuyển yêu cầu quản lý đến backend.
+GeoGuard gồm hai mặt phẳng. Control Plane chạy FastAPI và lưu tài khoản, đăng ký Gateway, phiên quan sát được cùng nhật ký kiểm soát truy cập trong SQLite. Data Plane chạy WireGuard thật trong một agent Linux và ba container gateway riêng. Nginx phục vụ giao diện và chuyển yêu cầu quản lý đến backend.
 
 ```mermaid
 flowchart LR
@@ -10,8 +10,12 @@ flowchart LR
   N --> API[FastAPI Control Plane]
   API --> DB[(SQLite)]
   API -->|HTTP nội bộ có token| A[VPN Agent]
-  A <-->|WireGuard UDP 51820| G[Linux Gateway]
-  G -->|NAT và IPv4 forwarding| NET[Internet]
+  A <-->|WireGuard UDP 51820| G1[lab-01]
+  A -. Gateway dự phòng .-> G2[lab-02]
+  A -. Gateway dự phòng .-> G3[lab-03]
+  G1 --> NET[Internet]
+  G2 --> NET
+  G3 --> NET
 ```
 
 Internet của Windows và trình duyệt vẫn sử dụng mạng hiện tại. Tunnel, định tuyến, DNS và firewall của lab chỉ hoạt động trong namespace mạng của container agent. Hai luồng đi ra Internet có thể cùng Public IP vì gateway và agent đặt trên cùng máy Docker. Khi chưa provision một VPS, vùng Nhật Bản hay Singapore chỉ là mục tiêu hoặc bản ghi quản lý.
@@ -27,15 +31,15 @@ docker compose -f compose.yaml -f compose.network.yaml up -d --build --wait
 docker compose -f compose.yaml -f compose.network.yaml ps -a
 ```
 
-Dịch vụ `vpn-provision` hoàn thành một lần với mã thoát 0 là trạng thái bình thường. `backend`, `frontend`, `vpn-gateway` và `vpn-agent` phải đang chạy, các dịch vụ có healthcheck phải healthy. Mở [GeoGuard](http://localhost:8080), chọn **Mạng & VPN**. Phần Định vị & Điểm danh hiện có vẫn sử dụng được.
+Dịch vụ `vpn-provision` hoàn thành một lần với mã thoát 0 là trạng thái bình thường. `backend`, `frontend`, `vpn-agent`, `vpn-gateway`, `vpn-gateway-02` và `vpn-gateway-03` phải đang chạy, các dịch vụ có healthcheck phải healthy. Mở [GeoGuard](http://localhost:8080), chọn **Mạng & VPN**. Phần Định vị & Điểm danh hiện có vẫn sử dụng được.
 
 ### Thiết lập tài khoản và chạy demo
 
 1. Tạo quản trị viên ở lần mở đầu tiên ngay trên localhost. Chọn tên 3–40 ký tự ASCII (chữ, số, dấu chấm, gạch dưới, gạch ngang; bắt đầu bằng chữ hoặc số) và mật khẩu 15–256 ký tự. Giữ thông tin đăng nhập để sử dụng lại.
-2. Chọn **Overview** hoặc **VPN**. Chọn **Lab Docker**, bấm tìm Gateway. Khi `lab-01` đủ điều kiện, Routing Engine tính điểm từ telemetry thực.
+2. Chọn **Overview** hoặc **VPN**. Chọn **Lab Docker**, bấm tìm Gateway. Routing Engine xếp hạng ba gateway theo telemetry thực; đặt trọng số hoặc chọn một gateway đủ điều kiện từ bảng xếp hạng.
 3. Bấm kết nối và chờ WireGuard agent trả trạng thái `connected`. Quan sát handshake, RX/TX và phiên kết nối.
 4. Tại **Security**, kiểm tra cấu hình và tuyến. Khi cần đối chiếu Public IP, chọn nút xác minh thêm Public IP để agent truy vấn dịch vụ ipwho.is từ namespace lab.
-5. Tại **Monitoring**, xem latency, packet loss, throughput, CPU/RAM, số kết nối và lịch sử phiên. Số liệu chưa đo được xuất hiện dưới dạng dấu —.
+5. Tại **Monitoring**, xem biểu đồ latency, packet loss, throughput, CPU/RAM, số kết nối, so sánh từng gateway và lịch sử phiên. Số liệu chưa đo được xuất hiện dưới dạng dấu —.
 6. Khi muốn kết thúc, bấm ngắt phiên. Quản trị viên có thể tạo tài khoản mới và xem audit trong **Accounts**.
 
 Agent phải chứng minh một HTTP probe chạy qua tunnel và quan sát được địa chỉ nguồn VPN, cùng với handshake. Việc chỉ tạo interface WireGuard chưa đủ để báo kết nối thành công.
@@ -45,11 +49,23 @@ Agent phải chứng minh một HTTP probe chạy qua tunnel và quan sát đư�
 | Module | Chức năng hiện có | Phạm vi cần mở rộng |
 | --- | --- | --- |
 | Geolocation Intelligence | Public IP, IP geolocation, ISP/ASN, tìm địa danh toàn cầu, reverse geocoding, bản đồ so sánh vị trí IP đã tra cứu, mục tiêu và IP đầu ra đo từ agent; GeoIP/GPS trong phần Định vị | IP classification phụ thuộc dữ liệu nguồn, tính năng bảo mật IP không có trong gói ipwho.is miễn phí. |
-| VPN Infrastructure | WireGuard thật (một gateway và một agent), cấp phát IP VPN riêng, quản lý khóa và xoay khóa thủ công, connect/disconnect/reconnect, forwarding/NAT, DNS trong lab | Provision VPS, agent trên thiết bị người dùng và cấp phát nhiều peer. |
-| Multi-region Gateway Management | SQLite lưu inventory Gateway, chọn vùng, hiển thị trạng thái khả dụng, đăng ký Gateway khác bởi admin | Tự động provision và phân phối cấu hình tới các agent ở nhiều khu vực. Gateway đăng ký ngoài lab mang trạng thái planned đến khi được cấu hình và có telemetry. |
-| Intelligent Routing Engine | Xếp hạng gateway đủ điều kiện theo độ trễ, mất gói, tải, băng thông và trọng số | Đo băng thông khả dụng, đánh giá và chuyển đổi giữa nhiều gateway thực. |
+| VPN Infrastructure | WireGuard thật (ba gateway và một agent, một tunnel hoạt động tại một thời điểm), cấp phát IP VPN riêng, quản lý khóa và xoay khóa thủ công, connect/disconnect/reconnect, forwarding/NAT, DNS trong lab | Provision VPS, agent trên thiết bị người dùng và cấp phát nhiều peer. |
+| Multi-region Gateway Management | SQLite lưu inventory Gateway, chọn vùng, telemetry từng gateway lab và đăng ký Gateway khác bởi admin | Tự động provision và phân phối cấu hình tới các agent ở nhiều khu vực. Gateway đăng ký ngoài lab mang trạng thái planned đến khi được cấu hình và có telemetry. |
+| Intelligent Routing Engine | Xếp hạng nhiều gateway đủ điều kiện theo độ trễ, mất gói, tải, băng thông và trọng số; cùng quy tắc cho failover | Đo băng thông khả dụng và đánh giá các gateway triển khai trên VPS. |
 | Network Security & Verification | Kiểm tra route, HTTP tunnel probe, DNS, IPv6, kill switch, Public IP egress khi yêu cầu, xác thực/RBAC và audit | Đo rò rỉ WebRTC/DNS trên trình duyệt hoặc thiết bị thực sự đi qua VPN, xoay khóa định kỳ, xác minh vùng khi có gateway ở xa. |
-| Network Monitoring & Automation | Agent đo ping định kỳ, RX/TX, throughput theo số byte, CPU/RAM container, trạng thái phiên, lịch sử telemetry trong SQLite và khôi phục chủ động có giới hạn | Giám sát nhiều gateway, lưu chuỗi thời gian dài hạn hơn, cảnh báo và failover vùng tự động. |
+| Network Monitoring & Automation | Agent đo từng gateway định kỳ, RX/TX, throughput theo số byte, CPU/RAM container, lịch sử telemetry, biểu đồ và failover có giới hạn | Giám sát hạ tầng VPS, lưu chuỗi thời gian dài hạn hơn và cảnh báo vận hành. |
+
+## Multi-Gateway Docker Lab
+
+Các gateway có khóa WireGuard riêng; agent thiết lập một tunnel đến peer đã chọn. Ba hồ sơ mạng có điều kiện `tc netem` tại underlay của gateway để tạo chênh lệch mạng có thể lặp lại.
+
+| Gateway | Dịch vụ Compose | Độ trễ cấu hình | Mất gói cấu hình |
+| --- | --- | ---: | ---: |
+| `lab-01` | `vpn-gateway` | 20 ms | 0% |
+| `lab-02` | `vpn-gateway-02` | 80 ms | 2% |
+| `lab-03` | `vpn-gateway-03` | 150 ms | 5% |
+
+Đây là thông số cấu hình lab. Dashboard hiển thị số đo ping và mất gói thực tế từ probe với nhãn riêng, vì kết quả đo thay đổi theo tải và số mẫu. Các gateway sử dụng region `LAB` và cùng đường ra Internet của Docker. Vị trí quốc gia được kiểm chứng sau khi có gateway trên VPS.
 
 ## Quy tắc Routing Engine
 
@@ -59,32 +75,49 @@ Trọng số mặc định API gồm 35% độ trễ, 30% mất gói, 20% tải 
 
 ## Bảo mật và Automatic Recovery
 
-- Dịch vụ provision sinh khóa riêng WireGuard tại từng volume của agent và gateway. Khóa và token nội bộ nằm trong các Docker volume riêng (`vpn-gateway-keys`, `vpn-agent-keys`, `vpn-agent-token`), được mount chỉ đọc ở container sử dụng. Chỉ token agent được chia sẻ giữa backend và agent.
-- Gateway sử dụng cặp IP tunnel `10.66.77.1/24` và `10.66.77.2/32`. Hai mạng underlay và control mặc định lần lượt là `172.29.240.0/24` và `172.29.241.0/24`.
-- Khi kết nối, kill switch cài đặt firewall trong client container. Lưu lượng Internet đi qua interface `geoguard0`, đường điều khiển/UDP handshake đến gateway lab được cho phép. Khi tunnel lỗi, firewall vẫn hoạt động; ngắt kết nối có chủ ý mới hoàn nguyên route/DNS và gỡ firewall ở container agent.
-- Recovery tự động tắt mặc định. Operator/Admin có thể bật trong phần VPN hoặc qua `POST /api/network/recovery` với `{"enabled":true}`. Agent chuyển sang trạng thái lỗi sau nhiều probe tunnel thất bại, sau đó thử lại gateway lab khi có liveness và theo backoff 10/20/40 giây, tối đa ba lần liên tiếp. Disconnect sẽ tắt recovery. Với một gateway, đây là khôi phục cùng peer; failover đa vùng cần thêm gateway được provision.
+- Dịch vụ provision sinh khóa riêng WireGuard tại từng volume của agent và gateway. Khóa và token nội bộ nằm trong các Docker volume riêng, gồm volume khóa cho từng gateway, `vpn-agent-keys` và `vpn-agent-token`, được mount chỉ đọc ở container sử dụng. Chỉ token agent được chia sẻ giữa backend và agent.
+- Mỗi gateway cô lập sử dụng cặp IP tunnel `10.66.77.1/24` và `10.66.77.2/32`; agent chỉ có một tunnel hoạt động. Hai mạng underlay và control mặc định lần lượt là `172.29.240.0/24` và `172.29.241.0/24`.
+- Khi kết nối, kill switch cài đặt firewall trong client container. Lưu lượng Internet đi qua interface `geoguard0`, các kết nối quản lý cần thiết và probe/UDP handshake đến những địa chỉ nội bộ gateway đã provision được cho phép. Khi tunnel lỗi, firewall vẫn hoạt động; ngắt kết nối có chủ ý mới hoàn nguyên route/DNS và gỡ firewall ở container agent.
+- Automatic Failover tắt mặc định. Operator/Admin có thể bật trong phần VPN hoặc qua `POST /api/network/recovery` với `{"enabled":true}`. Khi agent báo lỗi, backend đánh giá gateway dự phòng dựa trên số đo mới và cùng bộ trọng số đã chọn. Nếu hết lựa chọn, session tiếp tục ở trạng thái lỗi với kill switch. Backend quan sát mỗi 5 giây; mỗi sự cố cho phép tối đa 3 lần kết nối thất bại liên tiếp (backoff 5/10/20 giây). Khi hết ứng viên, hệ thống ghi nhận một sự kiện và tiếp tục quan sát. Mỗi lần thử được ghi vào SQLite cùng thời điểm, kết quả, lý do và thời lượng từ khi bắt đầu thao tác đến khi nhận trạng thái xác nhận. Chính sách bật/tắt và trọng số của phiên được lưu trong SQLite. Disconnect sẽ tắt failover; agent được phát hiện ở một phiên khác sẽ không tự áp dụng opt-in trước đó.
 - Mật khẩu được PBKDF2-HMAC-SHA256 với salt riêng và 600.000 vòng. Bearer token ngẫu nhiên được lưu hash, hết hạn sau 8 giờ, có thu hồi khi logout và thay đổi tài khoản. Giao diện giữ token trong bộ nhớ của phiên.
 - RBAC gồm admin (quản lý gateway, tài khoản, audit, kết nối), operator (kết nối, ngắt, kiểm chứng và recovery), viewer (chỉ xem trạng thái, inventory, đề xuất tuyến và lịch sử).
 - Bootstrap quản trị viên chỉ chấp nhận host localhost/loopback. Giao diện hiện bind `127.0.0.1:8080`; để triển khai máy chủ cần HTTPS, định danh và phân quyền phù hợp.
-- Kiểm tra Location Verification đối chiếu mã quốc gia đích của gateway với quốc gia Public IP quan sát khi có dữ liệu; gateway lab không có quốc gia đích nên kết quả là unknown.
+- Kiểm tra Location Verification đối chiếu mã quốc gia đích của gateway với quốc gia Public IP quan sát khi có dữ liệu; các gateway lab không có quốc gia đích nên kết quả là unknown.
 - Security kiểm tra DNS resolver và tên probe trong namespace agent; WebRTC của trình duyệt chưa được đo qua tunnel lab. IPv6 pass có nghĩa IPv6 của client container bị tắt và không có default route. Public IP là kết quả quan sát bởi dịch vụ bên ngoài tại thời điểm được yêu cầu.
 
-- Backend quan sát agent mỗi 10 giây và lưu tối đa 720 mẫu telemetry hoặc thay đổi trạng thái trong SQLite. Dữ liệu được giữ khi backend restart; trường đo hết hạn được bỏ trống.
+- Backend lưu lịch sử telemetry của agent và từng gateway trong SQLite theo giới hạn lưu trữ. Dữ liệu được giữ khi backend restart; trường đo hết hạn được bỏ trống. Timeline failover lưu cả kết quả thành công và lỗi để đối chiếu khi demo.
 
 ### Xoay khóa WireGuard của lab
 
-Quản trị viên máy Docker có thể lên lịch khoảng gián đoạn kết nối để sinh lại cặp khóa. Thao tác áp dụng cho cả hai peer trong cùng lab.
+Quản trị viên máy Docker có thể lên lịch khoảng gián đoạn kết nối để sinh lại cặp khóa. Thao tác áp dụng cho agent và cả ba gateway trong cùng lab.
 
 1. Ngắt kết nối từ giao diện.
-2. Tại thư mục gốc, dừng hai container và thực hiện provision khóa mới.
+2. Tại thư mục gốc, dừng agent và ba gateway rồi thực hiện provision khóa mới.
 
 ```powershell
-docker compose -f compose.yaml -f compose.network.yaml stop vpn-agent vpn-gateway
+docker compose -f compose.yaml -f compose.network.yaml stop vpn-agent vpn-gateway vpn-gateway-02 vpn-gateway-03
 docker compose -f compose.yaml -f compose.network.yaml run --rm -e GEOGUARD_ROTATE_KEYS=1 vpn-provision
-docker compose -f compose.yaml -f compose.network.yaml up -d --wait vpn-gateway vpn-agent
+docker compose -f compose.yaml -f compose.network.yaml up -d --wait vpn-gateway vpn-gateway-02 vpn-gateway-03 vpn-agent
 ```
 
-3. Kết nối lại và chạy kiểm chứng tuyến/handshake để xác nhận peer mới. Hai khóa private vẫn nằm trong volume riêng. Xoay khóa cần thực hiện hai endpoint cùng lúc; tránh đưa file khóa vào mã nguồn, bản sao SQLite hoặc ảnh chụp màn hình.
+3. Kết nối lại và chạy kiểm chứng tuyến/handshake để xác nhận peer mới. Các khóa private vẫn nằm trong volume riêng. Xoay khóa cần cập nhật tất cả peer cùng lúc; tránh đưa file khóa vào mã nguồn, bản sao SQLite hoặc ảnh chụp màn hình.
+
+### Kịch bản demo Automatic Failover
+
+1. Chọn **Lab Docker** ở VPN, dùng trọng số chỉ ưu tiên độ trễ nếu muốn demo thứ tự ổn định và kết nối `lab-01`.
+2. Bật **Tự động khôi phục kết nối**. Mở Monitoring để theo dõi số đo và lịch sử chuyển gateway.
+3. Dừng gateway đang hoạt động trong lab bằng lệnh PowerShell sau. Đây là một thao tác gây gián đoạn có chủ ý trong Docker Lab.
+
+```powershell
+docker compose -f compose.yaml -f compose.network.yaml stop vpn-gateway
+```
+
+4. Quan sát gateway chuyển sang lỗi, agent bảo vệ lưu lượng và backend nối đến một gateway dự phòng đủ điều kiện. Chạy kiểm chứng Security lần nữa sau khi chuyển. Dashboard ghi nhận thời lượng thực của lần khôi phục.
+5. Khởi động gateway ban đầu lại rồi ngắt phiên trong giao diện khi demo xong.
+
+```powershell
+docker compose -f compose.yaml -f compose.network.yaml start vpn-gateway
+```
 
 ## API Control Plane
 
@@ -99,7 +132,9 @@ Các API mạng sử dụng prefix `/api/network`. Sau khi login, gửi `Authori
 | `POST /location/ip` | Đã đăng nhập | Tra IP public nhập vào hoặc IP đầu ra backend |
 | `GET /location/search?q=...`, `GET /location/reverse?lat=...&lon=...` | Đã đăng nhập | Tìm địa danh/đổi tọa độ thành địa danh |
 | `GET /gateways`, `GET /status`, `GET /metrics`, `GET /sessions` | Đã đăng nhập | Inventory, telemetry và phiên |
-| `GET /monitoring/history?limit=100` | Đã đăng nhập | Lịch sử đo trong SQLite (tối đa 720 mẫu) |
+| `GET /monitoring/history?limit=100` | Đã đăng nhập | Lịch sử telemetry theo phiên trong SQLite |
+| `GET /monitoring/gateways/history?limit=100` | Đã đăng nhập | Lịch sử đo từng gateway |
+| `GET /failover/events` | Đã đăng nhập | Lịch sử chuyển gateway, thời lượng và kết quả |
 | `POST /gateways` | Admin | Đăng ký Gateway |
 | `GET /routing/recommend?region=LAB`, `POST /routing/recommend` | Đã đăng nhập | Đề xuất Gateway theo trọng số |
 | `POST /connect`, `POST /reconnect`, `POST /disconnect` | Operator/Admin | Điều khiển kết nối |
@@ -128,7 +163,20 @@ $env:GEOGUARD_NETWORK_SMOKE_PASSWORD=(python -c "import secrets; print(secrets.t
 python tests/network_smoke.py
 ```
 
-Smoke test yêu cầu cơ sở dữ liệu mới chưa bootstrap và thực hiện các bước tạo admin, đăng ký một Gateway planned, RBAC, đề xuất theo vùng, kết nối WireGuard, kiểm chứng tunnel, lịch sử telemetry, recovery, ngắt kết nối, kiểm tra phiên và audit. Nó tự từ chối các cổng ứng dụng chính. Để thử khôi phục khi gateway dừng, đặt `GEOGUARD_NETWORK_SMOKE_OUTAGE=1` trước khi chạy script và làm theo yêu cầu tương tác để dừng/bật lại vpn-gateway của project test ở cửa sổ PowerShell khác. Truy vấn Public IP ngoài mạng là tùy chọn qua `GEOGUARD_NETWORK_SMOKE_PUBLIC_IP=1`.
+Smoke test yêu cầu cơ sở dữ liệu mới chưa bootstrap và thực hiện các bước tạo admin, đăng ký một Gateway planned, RBAC, đề xuất theo vùng, kết nối WireGuard, kiểm chứng tunnel, lịch sử telemetry, recovery, ngắt kết nối, kiểm tra phiên và audit. Nó tự từ chối các cổng ứng dụng chính. Để thử failover đầy đủ qua nhiều gateway, dùng bộ kiểm thử chuyên biệt bên dưới. Truy vấn Public IP ngoài mạng là tùy chọn qua `GEOGUARD_NETWORK_SMOKE_PUBLIC_IP=1`.
+
+Để kiểm thử tự động cả ba tunnel thật, 2 lần chuyển dự phòng, mất toàn bộ gateway, khôi phục khi gateway quay lại và lưu lịch sử qua restart backend, dùng project **`geoguard-multi-qa`** mới trên cổng 8081. Nếu đang chạy project smoke ở cổng này, hãy dừng project đó trước.
+
+```powershell
+$env:GEOGUARD_LAB_UNDERLAY_PREFIX='172.29.242'
+$env:GEOGUARD_LAB_CONTROL_PREFIX='172.29.243'
+docker compose -p geoguard-multi-qa -f compose.yaml -f compose.test.yaml -f compose.network.yaml up -d --build --wait
+$env:GEOGUARD_MULTIGATEWAY_TEST='1'
+python tests/multi_gateway_acceptance.py
+docker compose -p geoguard-multi-qa -f compose.yaml -f compose.test.yaml -f compose.network.yaml down -v
+```
+
+Bộ kiểm thử cảnh báo khi xác thực project/cổng không đúng và từ chối cơ sở dữ liệu đã bootstrap. Các lệnh dừng/bật gateway và restart backend chỉ áp dụng cho project test đã xác nhận trên.
 
 Bộ kiểm thử trên trình duyệt cũng dùng một cơ sở dữ liệu test chưa bootstrap. Với project mới hoặc volume test đã được tạo lại, chạy từ thư mục `frontend` với Chrome/Chromium cài sẵn:
 
@@ -156,8 +204,8 @@ Lệnh này giữ các volume khóa. Triển khai lại bằng lệnh up sẽ ti
 
 1. Chuẩn bị VPS Linux ở khu vực mong muốn, quyền quản trị hợp lệ và địa chỉ UDP có thể truy cập. Trước khi cấu hình, xác nhận subnet, firewall và chính sách truy cập Internet của VPS.
 2. Thiết lập WireGuard peer, cấp phát IP riêng duy nhất và IP forwarding/NAT tại VPS. Tạo khóa private tại từng endpoint, phân phối public key qua kênh quản trị tin cậy.
-3. Cấu hình agent để hỗ trợ peer VPS, DNS và kill switch trên namespace/thiết bị mục tiêu, cấp quyền hệ điều hành có kiểm soát. Agent lab hiện provision một peer cố định.
+3. Cấu hình agent để hỗ trợ peer VPS, DNS và kill switch trên namespace/thiết bị mục tiêu, cấp quyền hệ điều hành có kiểm soát. Agent lab hiện provision ba peer cố định trong Docker.
 4. Đăng ký Gateway trong Control Plane, tích hợp health telemetry từ gateway/agent thật, và xác minh IP đầu ra trước khi báo kết nối thành công.
-5. Triển khai HTTPS, quản trị token và khóa an toàn; đo DNS, IPv6/WebRTC từ chính môi trường client đi qua tunnel. Khi có ít nhất hai gateway thật có thể triển khai failover có kiểm chứng.
+5. Triển khai HTTPS, quản trị token và khóa an toàn; đo DNS, IPv6/WebRTC từ chính môi trường client đi qua tunnel. Mở rộng failover đã kiểm chứng trong lab đến các VPS thực tế.
 
 Tài liệu tham chiếu: [WireGuard Quick Start](https://www.wireguard.com/quickstart/), [wg-quick](https://man7.org/linux/man-pages/man8/wg-quick.8.html), [OWASP Password Storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html), [Nominatim Usage Policy](https://operations.osmfoundation.org/policies/nominatim/).

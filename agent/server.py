@@ -1,6 +1,6 @@
 """Internal controller for the dedicated GeoGuard Linux client namespace.
 
-Only the provisioned lab peer is accepted. No commands, endpoints, or WireGuard
+Only the three provisioned lab peers are accepted. No commands, endpoints, or WireGuard
 configuration are supplied by HTTP callers. Keys remain on read-only volumes.
 """
 import hmac
@@ -12,6 +12,7 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,9 +23,23 @@ INTERFACE = "geoguard0"
 GATEWAY_TUNNEL = "10.66.77.1"
 CLIENT_TUNNEL = "10.66.77.2"
 GATEWAY_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_GATEWAY_IP"]))
+UNDERLAY_PREFIX = GATEWAY_IP.rsplit(".", 1)[0]
+GATEWAYS = {
+    "lab-01": {"ip": GATEWAY_IP, "peer_key": "/keys/peer-public", "delay": 20, "loss": 0},
+    "lab-02": {"ip": str(ipaddress.IPv4Address(os.environ.get("GEOGUARD_GATEWAY_02_IP", UNDERLAY_PREFIX + ".11"))),
+               "peer_key": "/keys/peer-public-02", "delay": 80, "loss": 2},
+    "lab-03": {"ip": str(ipaddress.IPv4Address(os.environ.get("GEOGUARD_GATEWAY_03_IP", UNDERLAY_PREFIX + ".12"))),
+               "peer_key": "/keys/peer-public-03", "delay": 150, "loss": 5},
+}
+GATEWAY_IPS = [peer["ip"] for peer in GATEWAYS.values()]
+HEALTH_PORT = 8089
 UNDERLAY_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_UNDERLAY_IP"]))
 CONTROL_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_CONTROL_IP"]))
 CONTROL_SUBNET = str(ipaddress.IPv4Network(os.environ["GEOGUARD_CONTROL_SUBNET"]))
+underlay = ipaddress.IPv4Network(UNDERLAY_IP + "/24", strict=False)
+if (len(set(GATEWAY_IPS)) != len(GATEWAY_IPS)
+        or any(ipaddress.IPv4Address(ip) not in underlay or ip == UNDERLAY_IP for ip in GATEWAY_IPS)):
+    raise RuntimeError("Lab gateway endpoints must be unique peers on the dedicated underlay.")
 ROUTE_TABLE = "51820"
 KILL_CHAIN = "GEOGUARD_KS"
 OPERATION_WAIT_SECONDS = 6
@@ -42,14 +57,20 @@ RULES = [
     ["-o", "lo", "-j", "ACCEPT"],
     ["-o", INTERFACE, "-j", "ACCEPT"],
     ["-d", CONTROL_SUBNET, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"],
-    ["-d", GATEWAY_IP, "-p", "udp", "--dport", "51820", "-j", "ACCEPT"],
-    # Known local gateway liveness only. No public-network bypass.
-    ["-d", GATEWAY_IP, "-p", "icmp", "--icmp-type", "echo-request", "-j", "ACCEPT"],
-    ["-j", "REJECT"],
 ]
+# Only exact provisioned peer endpoints and the bounded telemetry probe can
+# bypass the tunnel. In particular, cleartext HTTP on port 8088 stays blocked.
+for peer_ip in GATEWAY_IPS:
+    RULES.extend([
+        ["-d", peer_ip, "-p", "udp", "--dport", "51820", "-j", "ACCEPT"],
+        ["-d", peer_ip, "-p", "icmp", "--icmp-type", "echo-request", "-j", "ACCEPT"],
+        ["-d", peer_ip, "-p", "tcp", "--dport", str(HEALTH_PORT), "-j", "ACCEPT"],
+    ])
+RULES.append(["-j", "REJECT"])
 POLICY_RULES = [
     ["pref", "110", "to", CONTROL_SUBNET, "lookup", "main"],
-    ["pref", "111", "to", GATEWAY_IP + "/32", "lookup", "main"],
+    *[["pref", str(111 + index), "to", peer_ip + "/32", "lookup", "main"]
+      for index, peer_ip in enumerate(GATEWAY_IPS)],
     ["pref", "200", "lookup", ROUTE_TABLE],
 ]
 
@@ -134,11 +155,12 @@ def clean_tunnel():
         run("ip", "-4", "rule", "del", *rule, check=False)
 
 
-def setup_tunnel():
+def setup_tunnel(gateway_id):
+    gateway = GATEWAYS[gateway_id]
     run("ip", "link", "add", INTERFACE, "type", "wireguard")
-    peer = Path("/keys/peer-public").read_text().strip()
+    peer = Path(gateway["peer_key"]).read_text().strip()
     run("wg", "set", INTERFACE, "private-key", "/keys/private", "peer", peer,
-        "endpoint", GATEWAY_IP + ":51820", "allowed-ips", "0.0.0.0/0",
+        "endpoint", gateway["ip"] + ":51820", "allowed-ips", "0.0.0.0/0",
         "persistent-keepalive", "25")
     run("ip", "-4", "address", "add", CLIENT_TUNNEL + "/32", "dev", INTERFACE)
     run("ip", "link", "set", INTERFACE, "mtu", "1420", "up")
@@ -175,11 +197,12 @@ def route_interface(destination):
     return json.loads(result.stdout)[0].get("dev")
 
 
-def http_probe(destination, source=None, timeout=2):
+def http_probe(destination, source=None, timeout=2, health=False):
     args = ["curl", "--noproxy", "*", "-fsS", "--max-time", str(timeout)]
     if source:
         args.extend(["--interface", source])
-    args.append(f"http://{destination}:8088/probe")
+    path = f"{HEALTH_PORT}/health" if health else "8088/probe"
+    args.append(f"http://{destination}:{path}")
     try:
         result = run(*args, timeout=timeout + 1, check=False)
         if result.returncode == 0:
@@ -190,16 +213,20 @@ def http_probe(destination, source=None, timeout=2):
     return None
 
 
-def tunnel_proof():
+def probe_matches(response, gateway_id, source, destination):
+    return bool(response and response.get("source") == source
+                and response.get("destination") == destination
+                and response.get("gateway_id") == gateway_id)
+
+
+def tunnel_proof(gateway_id):
     response = http_probe(GATEWAY_TUNNEL, CLIENT_TUNNEL)
-    return bool(response and response.get("source") == CLIENT_TUNNEL
-                and response.get("destination") == GATEWAY_TUNNEL
-                and response.get("gateway_id") == GATEWAY_ID)
+    return probe_matches(response, gateway_id, CLIENT_TUNNEL, GATEWAY_TUNNEL)
 
 
 def measure_ping(destination):
     try:
-        result = run("ping", "-n", "-q", "-c", "2", "-W", "1", "-w", "3",
+        result = run("ping", "-n", "-q", "-c", "5", "-i", "0.2", "-W", "1", "-w", "3",
                      destination, timeout=4, check=False)
         loss = re.search(r"(\d+(?:\.\d+)?)% packet loss", result.stdout)
         rtt = re.search(r"= [0-9.]+/([0-9.]+)/", result.stdout)
@@ -280,17 +307,23 @@ def memory_utilization(group):
 STATE_LOCK = threading.Lock()
 OPERATION_LOCK = threading.RLock()
 STATE = {"state": "disconnected", "gateway_id": None, "error": None}
-METRICS = {
-    "gateway_id": GATEWAY_ID, "latency_ms": None, "packet_loss_pct": None,
-    "load_pct": None, "bandwidth_mbps": None, "monitored_at": None,
-    "cpu_percent": None, "memory_percent": None, "throughput_mbps": None,
-    "active_connections": 0, "cpu_scope": "agent", "memory_scope": "agent",
-    "measurement_scope": "local_lab", "probe_kind": None,
-}
-UNDERLAY_HTTP_AVAILABLE = False
-RECOVERY = {"enabled": False, "attempts": 0, "last_attempt_at": None}
-RECOVERY_FAILURES = 0
-RECOVERY_AFTER = 0.0
+
+
+def new_metrics(gateway_id):
+    gateway = GATEWAYS[gateway_id]
+    return {
+        "gateway_id": gateway_id, "latency_ms": None, "packet_loss_pct": None,
+        "load_pct": None, "bandwidth_mbps": None, "monitored_at": None,
+        "cpu_percent": None, "memory_percent": None, "throughput_mbps": None,
+        "active_connections": 0, "cpu_scope": "agent", "memory_scope": "agent",
+        "measurement_scope": "local_lab", "probe_kind": "underlay", "healthy": False,
+        "configured_delay_ms": gateway["delay"], "configured_loss_pct": gateway["loss"],
+    }
+
+
+GATEWAY_METRICS = {gateway_id: new_metrics(gateway_id) for gateway_id in GATEWAYS}
+TUNNEL_METRICS = None
+UNDERLAY_HTTP_AVAILABLE = set()
 
 
 def set_state(state, gateway_id=None, error=None):
@@ -317,71 +350,76 @@ def status():
                     installed = firewall_installed()
                 except (subprocess.SubprocessError, OSError, RuntimeError):
                     pass
-            set_state("error", GATEWAY_ID, "Tunnel or firewall disappeared.")
+            set_state("error", state["gateway_id"], "Tunnel or firewall disappeared.")
             state = get_state()
         return {
-            "configured_gateway_ids": [GATEWAY_ID], **state,
+            "configured_gateway_ids": list(GATEWAYS), **state,
             "handshake_at": at, "rx_bytes": rx, "tx_bytes": tx,
             "checks": {"kill_switch_active": installed, "interface_exists": interface_exists()},
             "scope": "isolated_docker_lab",
         }
 
 
-def recovery_policy(enabled=None):
-    global RECOVERY_FAILURES, RECOVERY_AFTER
+def recovery_policy():
+    # Retained for old peers of the internal API. The Control Plane owns all
+    # auto-failover decisions; the agent never performs autonomous reconnects.
+    return {"enabled": False, "attempts": 0, "last_attempt_at": None, "controller": "backend"}
+
+
+def clear_tunnel_metrics():
+    global TUNNEL_METRICS
     with STATE_LOCK:
-        if enabled is not None:
-            if enabled and not RECOVERY["enabled"]:
-                RECOVERY_FAILURES = 0
-                RECOVERY_AFTER = 0.0
-                RECOVERY.update(attempts=0, last_attempt_at=None)
-            RECOVERY["enabled"] = enabled
-        return RECOVERY.copy()
+        TUNNEL_METRICS = None
+        for metrics in GATEWAY_METRICS.values():
+            metrics.update(active_connections=0, throughput_mbps=None)
 
 
-def connect(gateway_id, force=False, automatic=False):
-    global UNDERLAY_HTTP_AVAILABLE, RECOVERY_FAILURES, RECOVERY_AFTER
-    if gateway_id != GATEWAY_ID:
+def current_metrics():
+    with STATE_LOCK:
+        gateway_id = STATE["gateway_id"] or GATEWAY_ID
+        if STATE["state"] == "connected" and TUNNEL_METRICS and TUNNEL_METRICS["gateway_id"] == gateway_id:
+            return TUNNEL_METRICS.copy()
+        # Don't publish a stale active-peer observation during a switch or failure.
+        return GATEWAY_METRICS[gateway_id].copy()
+
+
+def connect(gateway_id, force=False):
+    if not isinstance(gateway_id, str) or gateway_id not in GATEWAYS:
         return 400, {"detail": "Gateway is not provisioned in this agent."}
     if not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
         return 409, {"detail": "Another network operation is in progress."}
     try:
-        if automatic:
-            with STATE_LOCK:
-                if not RECOVERY["enabled"] or STATE["state"] != "error":
-                    return 409, {"detail": "Automatic recovery is not active."}
-                if RECOVERY_FAILURES >= 3 or time.monotonic() < RECOVERY_AFTER:
-                    return 409, {"detail": "Automatic recovery is waiting or exhausted."}
-                RECOVERY_FAILURES += 1
-                RECOVERY["attempts"] += 1
-                RECOVERY["last_attempt_at"] = utc_now()
-                RECOVERY_AFTER = time.monotonic() + 10 * (2 ** (RECOVERY_FAILURES - 1))
-        if not force and get_state()["state"] == "connected" and firewall_installed() and tunnel_proof():
+        state = get_state()
+        if (not force and state["state"] == "connected" and state["gateway_id"] == gateway_id
+                and firewall_installed() and tunnel_proof(gateway_id)):
             return 200, status()
-        set_state("connecting", GATEWAY_ID)
-        if not firewall_installed():
-            baseline = http_probe(GATEWAY_IP, UNDERLAY_IP)
-            UNDERLAY_HTTP_AVAILABLE = bool(
-                baseline and baseline.get("destination") == GATEWAY_IP
-            )
+        set_state("connecting", gateway_id)
+        clear_tunnel_metrics()
+        if state["state"] == "disconnected" and not firewall_installed():
+            # Establish a direct cleartext baseline before the kill switch;
+            # this must never reopen later during a peer switch.
+            def baseline(peer_id):
+                destination = GATEWAYS[peer_id]["ip"]
+                response = http_probe(destination, UNDERLAY_IP)
+                return peer_id if probe_matches(response, peer_id, UNDERLAY_IP, destination) else None
+
+            with ThreadPoolExecutor(max_workers=len(GATEWAYS)) as executor:
+                UNDERLAY_HTTP_AVAILABLE.update(peer_id for peer_id in executor.map(baseline, GATEWAYS) if peer_id)
         install_firewall()
         clean_tunnel()
-        setup_tunnel()
-        # A successful inner HTTP request is evidence of an actual handshake
-        # and decrypted traffic, not just interface creation.
+        setup_tunnel(gateway_id)
+        # A successful inner HTTP request identifies the selected peer and
+        # proves actual handshake + decrypted traffic through that peer.
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            if tunnel_proof() and wireguard_counters()[0]:
-                set_state("connected", GATEWAY_ID)
-                with STATE_LOCK:
-                    RECOVERY_FAILURES = 0
-                    RECOVERY_AFTER = 0.0
+            if tunnel_proof(gateway_id) and wireguard_counters()[0]:
+                set_state("connected", gateway_id)
                 return 200, status()
             time.sleep(0.3)
         raise RuntimeError("WireGuard peer did not complete the lab traffic probe")
     except (subprocess.SubprocessError, OSError, RuntimeError, ValueError):
         safe_cleanup()
-        set_state("error", GATEWAY_ID, "Could not establish the WireGuard tunnel. Retry or disconnect.")
+        set_state("error", gateway_id, "Could not establish the WireGuard tunnel. Retry or disconnect.")
         return 200, status()
     finally:
         OPERATION_LOCK.release()
@@ -401,20 +439,20 @@ def safe_cleanup():
 
 
 def disconnect():
-    # A user disconnect always disarms retry, even if a previous operation
-    # is still finishing and the caller must retry the disconnect itself.
-    recovery_policy(False)
+    # The Control Plane disarms failover before issuing a user disconnect.
+    # Clear the kill switch only after removing the tunnel and cleaning DNS.
     if not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
         return 409, {"detail": "Another network operation is in progress."}
     try:
         clean_tunnel()
         set_dns(ORIGINAL_DNS.read_bytes())
         remove_firewall()
+        clear_tunnel_metrics()
         set_state("disconnected")
         return 200, status()
     except (subprocess.SubprocessError, OSError, RuntimeError):
         safe_cleanup()
-        set_state("error", GATEWAY_ID, "Network cleanup failed. The agent may remain blocked.")
+        set_state("error", get_state()["gateway_id"] or GATEWAY_ID, "Network cleanup failed. The agent may remain blocked.")
         return 200, status()
     finally:
         OPERATION_LOCK.release()
@@ -446,7 +484,14 @@ def verification(public=False):
     firewall_ok = firewall_verified()
     bypass_blocked = None
     if firewall_ok and UNDERLAY_HTTP_AVAILABLE:
-        bypass_blocked = http_probe(GATEWAY_IP, UNDERLAY_IP) is None
+        # Prefer a currently reachable peer with an observed pre-tunnel
+        # cleartext baseline; port 8088 remains forbidden for every peer.
+        with STATE_LOCK:
+            candidates = [peer_id for peer_id in UNDERLAY_HTTP_AVAILABLE
+                          if GATEWAY_METRICS[peer_id]["healthy"]]
+        if candidates:
+            bypass_blocked = all(http_probe(GATEWAYS[peer_id]["ip"], UNDERLAY_IP) is None
+                                 for peer_id in candidates)
     egress = {"status": "unknown", "detail": "Explicit external lookup not requested."}
     if public:
         egress = observe_public_ip(active)
@@ -456,7 +501,7 @@ def verification(public=False):
         "scope": "isolated_docker_lab",
         "route": {"status": "pass" if route_ok else "fail" if active else "unknown",
                   "interface": interface, "detail": "Kernel route to 1.1.1.1."},
-        "tunnel_probe": {"status": "pass" if active and tunnel_proof() else "fail" if active else "unknown",
+        "tunnel_probe": {"status": "pass" if active and tunnel_proof(state["gateway_id"]) else "fail" if active else "unknown",
                          "detail": "Gateway HTTP probe must observe the client VPN source address."},
         "dns": {"status": "pass" if dns_ok else "fail" if active else "unknown",
                 "resolver": GATEWAY_TUNNEL if active else None, "route_interface": dns_interface,
@@ -503,71 +548,90 @@ def observe_public_ip(active):
         return {"status": "unknown", "detail": "External IP provider was unavailable from the agent path."}
 
 
+def sample_underlay(gateway_id):
+    gateway = GATEWAYS[gateway_id]
+    destination = gateway["ip"]
+    observed_at = utc_now()
+    latency, loss = measure_ping(destination)
+    response = http_probe(destination, UNDERLAY_IP, health=True)
+    matches = probe_matches(response, gateway_id, UNDERLAY_IP, destination)
+    ready = bool(matches and response.get("healthy") is True)
+    return gateway_id, observed_at, latency, loss, ready, response.get("cpu_sample") if ready else None
+
+
 def monitor():
+    global TUNNEL_METRICS
     previous_transfer = None
     previous_agent_cpu = None
-    previous_gateway_cpu = None
+    previous_gateway_cpu = {}
     group = cgroup_path()
     missed_probes = 0
-    while True:
-        should_recover = False
-        if OPERATION_LOCK.acquire(blocking=False):
-            try:
-                state = get_state()["state"]
-                connected = state == "connected"
-                destination = GATEWAY_TUNNEL if connected else GATEWAY_IP
-                measured_at = utc_now()
-                latency, loss = measure_ping(destination)
-                # The gateway reports raw CPU counters from its own cgroup.
-                # Use the known, isolated HTTP peer for load; do not equate
-                # the client agent's CPU usage with gateway utilization.
-                source = CLIENT_TUNNEL if connected else UNDERLAY_IP
-                gateway = http_probe(destination, source, timeout=1)
-                gateway_cpu = None
-                if (gateway and gateway.get("gateway_id") == GATEWAY_ID
-                        and gateway.get("source") == source
-                        and gateway.get("destination") == destination):
-                    gateway_cpu = gateway.get("cpu_sample")
-                agent_cpu = cpu_sample(group)
-                gateway_load = cpu_utilization(previous_gateway_cpu, gateway_cpu)
-                agent_cpu_percent = cpu_utilization(previous_agent_cpu, agent_cpu)
-                previous_gateway_cpu = gateway_cpu
-                previous_agent_cpu = agent_cpu
-                agent_memory = memory_utilization(group)
-                if connected and (loss is None or loss >= 100):
-                    missed_probes += 1
-                    if missed_probes >= 3:
-                        set_state("error", GATEWAY_ID, "Repeated tunnel health probes failed.")
-                else:
-                    missed_probes = 0
-                at, rx, tx = wireguard_counters()
-                now = time.monotonic()
-                throughput = None
-                if connected and at and previous_transfer:
-                    old_time, old_bytes = previous_transfer
-                    if now > old_time and rx + tx >= old_bytes:
-                        throughput = (rx + tx - old_bytes) * 8 / (now - old_time) / 1000000
-                previous_transfer = (now, rx + tx) if connected and at else None
-                with STATE_LOCK:
-                    METRICS.update(
-                        latency_ms=latency, packet_loss_pct=loss, monitored_at=measured_at,
-                        throughput_mbps=throughput, active_connections=int(STATE["state"] == "connected"),
-                        load_pct=gateway_load, cpu_percent=agent_cpu_percent, memory_percent=agent_memory,
-                        probe_kind="tunnel" if connected else "underlay",
-                    )
-                    should_recover = (
-                        state == "error" and RECOVERY["enabled"] and RECOVERY_FAILURES < 3
-                        and time.monotonic() >= RECOVERY_AFTER and loss is not None and loss < 100
-                    )
-            except (OSError, subprocess.SubprocessError, ValueError):
-                with STATE_LOCK:
-                    METRICS.update(latency_ms=None, packet_loss_pct=None, monitored_at=None,
-                                   load_pct=None, cpu_percent=None, memory_percent=None)
-            finally:
-                OPERATION_LOCK.release()
-        if should_recover:
-            connect(GATEWAY_ID, automatic=True)
-        time.sleep(5)
+    last_active_gateway = None
+    with ThreadPoolExecutor(max_workers=len(GATEWAYS) + 1) as executor:
+        while True:
+            if OPERATION_LOCK.acquire(blocking=False):
+                try:
+                    state = get_state()
+                    active_id = state["gateway_id"] if state["state"] == "connected" else None
+                    if active_id != last_active_gateway:
+                        missed_probes = 0
+                        previous_transfer = None
+                    last_active_gateway = active_id
+                    underlay_result = [executor.submit(sample_underlay, peer_id) for peer_id in GATEWAYS]
+                    tunnel_future = executor.submit(measure_ping, GATEWAY_TUNNEL) if active_id else None
+                    samples = [future.result() for future in underlay_result]
+                    agent_cpu = cpu_sample(group)
+                    agent_cpu_percent = cpu_utilization(previous_agent_cpu, agent_cpu)
+                    previous_agent_cpu = agent_cpu
+                    agent_memory = memory_utilization(group)
+                    observed = {}
+                    for peer_id, sampled_at, latency, loss, ready, gateway_cpu in samples:
+                        gateway_load = cpu_utilization(previous_gateway_cpu.get(peer_id), gateway_cpu)
+                        previous_gateway_cpu[peer_id] = gateway_cpu
+                        metrics = new_metrics(peer_id)
+                        metrics.update(
+                            latency_ms=latency, packet_loss_pct=loss, monitored_at=sampled_at,
+                            healthy=bool(ready and loss is not None and loss < 100 and latency is not None),
+                            load_pct=gateway_load, cpu_percent=agent_cpu_percent, memory_percent=agent_memory,
+                            active_connections=int(peer_id == active_id),
+                        )
+                        observed[peer_id] = metrics
+                    tunnel_metrics = None
+                    if tunnel_future is not None:
+                        latency, loss = tunnel_future.result()
+                        if loss is None or loss >= 100:
+                            missed_probes += 1
+                            if missed_probes >= 3:
+                                set_state("error", active_id, "Repeated tunnel health probes failed.")
+                                observed[active_id]["active_connections"] = 0
+                        else:
+                            missed_probes = 0
+                        at, rx, tx = wireguard_counters()
+                        now = time.monotonic()
+                        throughput = None
+                        if at and previous_transfer:
+                            old_time, old_bytes = previous_transfer
+                            if now > old_time and rx + tx >= old_bytes:
+                                throughput = (rx + tx - old_bytes) * 8 / (now - old_time) / 1000000
+                        previous_transfer = (now, rx + tx) if at else None
+                        if get_state()["state"] == "connected":
+                            tunnel_metrics = {
+                                **observed[active_id], "probe_kind": "tunnel",
+                                "latency_ms": latency, "packet_loss_pct": loss,
+                                "throughput_mbps": throughput,
+                                "healthy": bool(loss is not None and loss < 100 and latency is not None),
+                            }
+                            observed[active_id]["throughput_mbps"] = throughput
+                    with STATE_LOCK:
+                        GATEWAY_METRICS.update(observed)
+                        TUNNEL_METRICS = tunnel_metrics
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    with STATE_LOCK:
+                        GATEWAY_METRICS.update({peer_id: new_metrics(peer_id) for peer_id in GATEWAYS})
+                        TUNNEL_METRICS = None
+                finally:
+                    OPERATION_LOCK.release()
+            time.sleep(3)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -600,9 +664,11 @@ class Handler(BaseHTTPRequestHandler):
             if path.path == "/status":
                 self.send_json(200, status())
             elif path.path == "/metrics":
+                self.send_json(200, current_metrics())
+            elif path.path == "/gateways/metrics":
                 with STATE_LOCK:
-                    metrics = METRICS.copy()
-                self.send_json(200, metrics)
+                    metrics = [item.copy() for item in GATEWAY_METRICS.values()]
+                self.send_json(200, {"gateways": metrics})
             elif path.path == "/recovery":
                 self.send_json(200, recovery_policy())
             elif path.path == "/verify":
@@ -644,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
             if type(data.get("enabled")) is not bool:
                 self.send_json(400, {"detail": "Recovery enabled must be a boolean."})
             else:
-                self.send_json(200, recovery_policy(data["enabled"]))
+                self.send_json(200, recovery_policy())
         else:
             self.send_json(404, {"detail": "Unknown agent endpoint."})
 

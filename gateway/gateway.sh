@@ -15,4 +15,9 @@ iptables -w -P FORWARD DROP
 iptables -w -A FORWARD -i "$IFACE" -o "$OUT_IF" -s 10.66.77.2/32 -j ACCEPT
 iptables -w -A FORWARD -i "$OUT_IF" -o "$IFACE" -d 10.66.77.2/32 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -w -t nat -A POSTROUTING -s 10.66.77.2/32 -o "$OUT_IF" -j MASQUERADE
+# Lab-only network impairment applies to this gateway's egress, including the
+# encrypted WireGuard packets and isolated underlay measurements.
+DELAY_MS="${GEOGUARD_DELAY_MS:?}"
+LOSS_PCT="${GEOGUARD_LOSS_PCT:?}"
+tc qdisc replace dev "$OUT_IF" root netem delay "${DELAY_MS}ms" loss "${LOSS_PCT}%"
 exec python /lab/probe.py

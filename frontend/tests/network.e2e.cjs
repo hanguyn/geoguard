@@ -122,7 +122,7 @@ async function run() {
     assert.equal(disconnected.status(), 200)
     const disconnectedState = await disconnected.json()
     assert.equal(disconnectedState.available, true, 'Expected actual agent, not missing infrastructure')
-    assert(disconnectedState.configured_gateway_ids.includes('lab-01'), 'Expected isolated WireGuard gateway')
+    assert.deepEqual([...disconnectedState.configured_gateway_ids].sort(), ['lab-01', 'lab-02', 'lab-03'], 'Expected all three WireGuard peers')
 
     const routing = page.locator('.net-card').filter({ has: page.getByRole('heading', { name: 'Chọn Gateway phù hợp' }) })
     const region = routing.locator('select')
@@ -132,14 +132,16 @@ async function run() {
     // The agent collects its first real health sample asynchronously. Retry the
     // operation while the freshly started lab is collecting that measurement.
     let recommendation
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 24; attempt++) {
       recommendation = await clickApi(page, recommendButton, '/routing/recommend')
-      if (recommendation.selected_gateway_id === 'lab-01') break
+      if (recommendation.selected_gateway_id === 'lab-01' && recommendation.candidates.filter((entry) => entry.eligible).length === 3) break
       await page.waitForTimeout(1000)
     }
     assert.equal(recommendation.selected_gateway_id, 'lab-01', 'No eligible measured lab gateway')
     const candidate = recommendation.candidates.find(({ gateway_id }) => gateway_id === 'lab-01')
     assert(candidate && candidate.eligible && Number.isFinite(candidate.score), 'Expected real scored candidate')
+    assert.deepEqual(recommendation.candidates.filter((entry) => entry.eligible).map((entry) => entry.gateway_id).sort(), ['lab-01', 'lab-02', 'lab-03'])
+    await routing.getByRole('button', { name: 'Chọn lab-02', exact: true }).waitFor()
     await waitText(routing.locator('.net-recommendation'), 'Đề xuất: lab-01')
 
     const connected = await clickApi(page, connectButton, '/connect')
@@ -150,7 +152,7 @@ async function run() {
     assert(connected.rx_bytes > 0 && connected.tx_bytes > 0, 'Expected actual WireGuard transmit and receive counters')
     await waitNetworkState(page, 'connected')
     await waitText(page.locator('.net-connection'), 'lab-01')
-    console.log('PASS: real LAB gateway recommendation, WireGuard connection, handshake and traffic counters')
+    console.log('PASS: all three LAB gateways, weighted recommendation, real WireGuard handshake and traffic counters')
 
     await selectTab(page, 'Security')
     const evidencePanel = page.locator('.security-card')
@@ -179,11 +181,21 @@ async function run() {
     assert.equal(sessionRecords.status(), 200)
     assert((await sessionRecords.json()).some((record) => record.gateway_id === 'lab-01' && record.state === 'connected'))
     await waitText(page.locator('.net-card.net-full'), 'lab-01')
-    console.log('PASS: measured monitoring and recorded connection session')
+    for (const heading of ['So sánh Gateway', 'Độ trễ theo Gateway (ms)', 'Mất gói theo Gateway (%)', 'Throughput tunnel (Mbps)', 'Tài nguyên CPU / RAM (%)', 'Lịch sử chuyển Gateway']) {
+      await page.getByRole('heading', { name: heading, exact: true }).waitFor()
+    }
+    await page.getByRole('img', { name: 'Biểu đồ Độ trễ theo Gateway (ms) theo thời gian', exact: true }).waitFor({ timeout: 30000 })
+    const peers = await page.request.get(api + '/monitoring/gateways/history?limit=100', { headers: authHeaders(adminToken) })
+    assert.equal(peers.status(), 200)
+    assert(Array.isArray(await peers.json()), 'Expected persisted per-gateway monitoring samples')
+    const events = await page.request.get(api + '/failover/events', { headers: authHeaders(adminToken) })
+    assert.equal(events.status(), 200)
+    assert(Array.isArray(await events.json()), 'Expected failover history feed')
+    console.log('PASS: measured monitoring, per-gateway history, failover timeline and recorded session')
 
     await selectTab(page, 'VPN')
-    // Exercise the opt-in bounded same-peer recovery policy. The actual lab
-    // outage and fail-closed behavior are covered by agent tests.
+    // Exercise the opt-in multi-peer failover policy. Native outage and fail-closed
+    // behavior are covered by the dedicated multi_gateway_acceptance.py test.
     const recovery = page.getByRole('checkbox', { name: 'Tự động khôi phục kết nối', exact: true })
     await recovery.waitFor()
     const initial = await page.request.get(api + '/recovery', { headers: authHeaders(adminToken) })
@@ -199,6 +211,17 @@ async function run() {
     assert.equal(disabled.enabled, false)
     await page.locator('.net-recovery-toggle input:not(:checked)').waitFor()
     console.log('PASS: explicit recovery ON/OFF policy')
+    // Switch to a second real provisioned peer from the ranking UI.
+    await routing.getByRole('button', { name: 'Chọn lab-02', exact: true }).click()
+    const switched = await clickApi(page, routing.getByRole('button', { name: 'Kết nối lại', exact: true }), '/reconnect')
+    assert.equal(switched.state, 'connected')
+    assert.equal(switched.gateway_id, 'lab-02')
+    assert(switched.handshake_at && switched.rx_bytes > 0 && switched.tx_bytes > 0)
+    await waitText(page.locator('.net-connection'), 'lab-02')
+    await selectTab(page, 'Security')
+    assert.equal(await page.locator('.net-evidence').count(), 0, 'Previous gateway security evidence survived a switch')
+    await selectTab(page, 'VPN')
+    console.log('PASS: manual gateway switch and stale verification cleared')
     const disconnect = await clickApi(page, page.getByRole('button', { name: 'Ngắt phiên', exact: true }), '/disconnect')
     assert.equal(disconnect.state, 'disconnected')
     assert.equal(disconnect.gateway_id, null)
