@@ -1,6 +1,6 @@
 # GeoGuard
 
-GeoGuard là bản demo đánh giá điểm danh theo vị trí thiết bị, bán kính 100 m và sai số đo.
+GeoGuard gồm công cụ phân tích vị trí, đánh giá điểm danh theo bán kính 100 m và Network Lab sử dụng WireGuard để thực hành kết nối mạng, định tuyến, kiểm chứng bảo mật và giám sát.
 
 ## Kiến trúc
 
@@ -57,6 +57,21 @@ docker compose ps
 Mở [GeoGuard Docker](http://localhost:8080). Nginx phục vụ frontend và chuyển tiếp API đến FastAPI trong mạng nội bộ Compose. Dữ liệu SQLite nằm ở `.docker-data/geoguard.db`; thư mục này được giữ qua lần build và restart.
 
 Nếu muốn chuyển lịch sử từ bản chạy Windows, tạo bản sao SQLite của `backend/geoguard.db` sang `.docker-data/geoguard.db` khi chưa có dữ liệu Docker. Không ghi đè cơ sở dữ liệu Docker đã tồn tại.
+
+## Network Lab (WireGuard)
+
+GeoGuard Network Lab tách Control Plane (FastAPI + SQLite) và Data Plane (WireGuard, agent và Linux gateway). Phiên lab truyền tải thực trong môi trường Docker; trình duyệt và mạng của Windows vẫn dùng kết nối hiện tại. Khi chưa có VPS, chỉ Gateway Lab Docker được provision.
+
+Bật toàn bộ lab từ thư mục gốc:
+
+```powershell
+docker compose -f compose.yaml -f compose.network.yaml up -d --build --wait
+docker compose -f compose.yaml -f compose.network.yaml ps -a
+```
+
+Mở [GeoGuard Docker](http://localhost:8080), chọn **Mạng & VPN**, tạo tài khoản admin đầu tiên từ localhost rồi chọn khu vực Lab Docker. Các phần Overview, Location, VPN, Gateways, Security, Monitoring và Accounts hỗ trợ quản lý kết nối, tra IP/địa chỉ, kiểm tra đường truyền, xem tình trạng gateway, lịch sử và phân quyền.
+
+Xem [hướng dẫn Network Lab](docs/network-lab.md) để hiểu sáu module, thực hiện demo có kết nối thật và kiểm thử, xoay khóa, bật recovery hoặc chuẩn bị triển khai VPS.
 
 ## Demo và thống kê Tuần 4
 

@@ -271,3 +271,4 @@
   .map-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 15px; }
   .map-tools button { min-height: 32px; }
 }
+.network-entry { margin: 0 14px 9px; color: #1e40af; flex: none; }

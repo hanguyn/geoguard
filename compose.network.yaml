@@ -1,0 +1,93 @@
+# Optional isolated WireGuard lab; extend compose.yaml, never use host networking.
+services:
+  vpn-provision:
+    build: ./gateway
+    image: geoguard-vpn-gateway:latest
+    command: ["/bin/sh", "/lab/provision.sh"]
+    network_mode: none
+    volumes:
+      - vpn-gateway-keys:/keys/gateway
+      - vpn-agent-keys:/keys/agent
+      - vpn-agent-token:/token
+  vpn-gateway:
+    image: geoguard-vpn-gateway:latest
+    build: ./gateway
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    environment:
+      GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.10
+    volumes:
+      - vpn-gateway-keys:/keys:ro
+    networks:
+      vpn-underlay:
+        ipv4_address: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.10
+    depends_on:
+      vpn-provision:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wg show geoguard0 >/dev/null && curl -fsS --max-time 3 http://10.66.77.1:8088/probe >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 8
+  vpn-agent:
+    build: ./agent
+    image: geoguard-vpn-agent:latest
+    mem_limit: 256m
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    environment:
+      GEOGUARD_GATEWAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.10
+      GEOGUARD_UNDERLAY_IP: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
+      GEOGUARD_CONTROL_IP: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.20
+      GEOGUARD_CONTROL_SUBNET: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.0/24
+      GEOGUARD_AGENT_TOKEN_FILE: /run/geoguard-agent/token
+    volumes:
+      - vpn-agent-keys:/keys:ro
+      - vpn-agent-token:/run/geoguard-agent:ro
+    networks:
+      vpn-underlay:
+        ipv4_address: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.20
+      vpn-control:
+        ipv4_address: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.20
+    depends_on:
+      vpn-provision:
+        condition: service_completed_successfully
+      vpn-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 3 http://$${GEOGUARD_CONTROL_IP}:8090/health >/dev/null"]
+      interval: 5s
+      timeout: 4s
+      retries: 8
+  backend:
+    environment:
+      GEOGUARD_AGENT_URL: http://vpn-agent:8090
+      GEOGUARD_AGENT_TOKEN_FILE: /run/geoguard-agent/token
+    volumes:
+      - vpn-agent-token:/run/geoguard-agent:ro
+    networks:
+      default:
+      vpn-control:
+        ipv4_address: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.10
+    depends_on:
+      vpn-agent:
+        condition: service_healthy
+volumes:
+  vpn-gateway-keys:
+  vpn-agent-keys:
+  vpn-agent-token:
+networks:
+  vpn-underlay:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${GEOGUARD_LAB_UNDERLAY_PREFIX:-172.29.240}.0/24
+  vpn-control:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GEOGUARD_LAB_CONTROL_PREFIX:-172.29.241}.0/24

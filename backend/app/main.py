@@ -1,4 +1,6 @@
-from contextlib import asynccontextmanager
+from asyncio import CancelledError, create_task
+from contextlib import asynccontextmanager, suppress
+from os import environ
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
@@ -6,6 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .database import SessionLocal, initialize_database
 from .models import TestRun
+from .network_auth import router as network_auth_router
+from .network_control import monitor_network, router as network_router
+from .network_location import router as network_location_router
 from .results import router as results_router
 from .schemas import EvaluationRequest, EvaluationResult, SampleLocations
 from .services.analyzer import load_samples
@@ -17,18 +22,28 @@ from .services.verifier import assess
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     initialize_database()
-    yield
+    monitor = create_task(monitor_network()) if environ.get("GEOGUARD_AGENT_URL") else None
+    try:
+        yield
+    finally:
+        if monitor:
+            monitor.cancel()
+            with suppress(CancelledError):
+                await monitor
 
 
 app = FastAPI(title="GeoGuard", lifespan=lifespan)
 app.include_router(geocoder_router)
 app.include_router(simulation_router)
 app.include_router(results_router)
+app.include_router(network_auth_router)
+app.include_router(network_router)
+app.include_router(network_location_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-    allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 

@@ -2,7 +2,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+from .nominatim_gate import NOMINATIM_BASE, wait_for_nominatim_slot
+
+NOMINATIM_URL = NOMINATIM_BASE + "/search"
 router = APIRouter(prefix="/api")
 
 
@@ -21,6 +23,7 @@ async def geocode(q: str = Query(default="")) -> list[GeocodeResult]:
     if not address:
         raise HTTPException(400, "Vui lòng nhập địa chỉ cần tìm.")
 
+    await wait_for_nominatim_slot()
     async with httpx.AsyncClient(
         headers={"User-Agent": "GeoGuard-Student-Project/1.0"},
         timeout=5.0,

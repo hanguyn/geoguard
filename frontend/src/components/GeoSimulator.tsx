@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { Activity, ChartNoAxesCombined, GitCompareArrows, History, LocateFixed, Presentation, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
+import { Activity, ChartNoAxesCombined, GitCompareArrows, History, LocateFixed, Network, Presentation, PanelLeftClose, PanelLeftOpen, Play, ShieldCheck, Square } from 'lucide-react'
 
 const tabs = [
   { label: 'Kiểm thử', Icon: Activity },
@@ -11,10 +11,11 @@ const tabs = [
   { label: 'Lịch sử', Icon: History },
 ]
 
-export function GeoSimulator({ panels, tab, onTab, active, ready, action, canStart, onAction, error }: {
+export function GeoSimulator({ panels, tab, onTab, onOpenNetwork, active, ready, action, canStart, onAction, error }: {
   panels: [ReactNode, ReactNode, ReactNode, ReactNode, ReactNode, ReactNode]
   tab: number
   onTab: (index: number) => void
+  onOpenNetwork: () => void
   active: boolean
   ready: boolean
   action: 'start' | 'stop' | 'verify' | 'run' | null
@@ -63,6 +64,7 @@ export function GeoSimulator({ panels, tab, onTab, active, ready, action, canSta
           <ToggleIcon aria-hidden="true" />
         </button>
       </header>
+      <button type="button" className="button network-entry secondary" onClick={onOpenNetwork}><Network aria-hidden="true" />Mạng &amp; VPN</button>
       <div className="simulator-controls" id={`${id}-controls`} hidden={collapsed}>
         <div className="tab-list" role="tablist" aria-label="Thiết lập GeoGuard">
           {tabs.map(({ label, Icon }, index) => (

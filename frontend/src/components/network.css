@@ -1,0 +1,84 @@
+.network-console {
+  --net-line: #e2e8f0; --net-ink: #18263b; --net-muted: #64748b; --net-accent: #1d4ed8;
+  position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column; color: var(--net-ink);
+  background: #f4f7fb; overflow: hidden; font: 14px/1.5 system-ui, sans-serif;
+}
+.net-header { display:flex; align-items:center; gap:14px; padding:14px clamp(14px,3vw,42px); background:#fff; border-bottom:1px solid var(--net-line); flex-wrap:wrap; }
+.net-brand { display:flex; align-items:center; gap:9px; margin-right:auto; }
+.net-brand > svg { color:#1e40af; width:32px;height:32px }
+.net-brand strong { display:block;font-size:20px;letter-spacing:-.04em;line-height:1.1 }
+.net-brand small { color:var(--net-muted);font-size:11px }
+.net-account { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--net-muted) }
+.net-nav { display:flex; align-items:center; gap:5px; overflow-x:auto; padding:9px clamp(14px,3vw,42px); background:#fff; border-bottom:1px solid var(--net-line); flex-shrink:0 }
+.net-nav button { appearance:none;display:flex;align-items:center;gap:6px;flex-shrink:0;border:0;padding:9px 12px;background:transparent;border-radius:8px;color:#475569;cursor:pointer;font:600 13px system-ui; }
+.net-nav button[aria-current] { color:#1d4ed8;background:#dbeafe }
+.net-nav svg,.net-button svg,.net-card h3 svg,.net-footer svg { width:16px;height:16px }
+.net-main { flex:1;overflow-y:auto; min-height:0; padding:24px clamp(14px,3vw,42px); width:100%; max-width:1500px; margin:0 auto }
+.net-title { display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap }
+.net-title h1 { margin:0;font-size:29px;letter-spacing:-.04em }
+.net-title p { margin:2px 0;color:var(--net-muted);font-size:13px }
+.network-map-frame { border:1px solid var(--net-line);border-radius:14px;overflow:hidden;background:white; margin-bottom:14px }
+.network-map { width:100%;height:clamp(230px,36vh,400px);border-radius:0 }
+.network-map-legend { display:flex;flex-wrap:wrap;gap:12px;padding:9px 14px;color:var(--net-muted);font-size:11px; }
+.network-map-legend span { display:flex;align-items:center;gap:5px }
+.dot { display:inline-block;width:8px;height:8px;border-radius:50% }
+.dot.target { background:#d97706 }.dot.active { background:#0f766e }.dot.inactive { background:#94a3b8 }.dot.inspected { background:#2563eb }
+.network-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start }
+.net-card { padding:17px;background:#fff;border:1px solid var(--net-line);border-radius:12px;min-width:0 }
+.net-card h2 { margin:0 0 6px;font-size:23px }.net-card h3 { display:flex;align-items:center;gap:7px;margin:0 0 10px;font-size:16px }
+.net-card h3 svg { color:var(--net-accent) }.net-card p { margin:5px 0 10px }
+.net-section-head { display:flex;align-items:center;justify-content:space-between;gap:7px;margin-bottom:8px }
+.net-section-head h3 { margin:0 }.net-section-head > svg { width:20px;color:#475569 }
+.net-full { grid-column:1/-1 }
+.net-button { display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:37px;padding:7px 11px;border:1px solid transparent;border-radius:8px;font:600 12px/1.25 system-ui;cursor:pointer;white-space:normal }
+.net-button.primary { background:#1d4ed8;color:white }.net-button.secondary { background:white;border-color:#cbd5e1;color:#334155 }.net-button.danger { border-color:#fecaca;background:#fff1f2;color:#b91c1c }
+.net-button:disabled { opacity:.45;cursor:default }.net-button:enabled:hover { filter:brightness(.96) }
+.net-actions,.net-inline { display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 }
+.net-inline > label { flex:1 1 120px; min-width:0 }
+.net-card form { display:grid;gap:9px; }
+.net-card label { display:grid;gap:4px;color:#334155;font-size:12px;font-weight:600 }
+.net-card input,.net-card select,.net-user select { width:100%; min-width:0;min-height:37px;border:1px solid #cbd5e1;border-radius:7px;padding:7px 8px;background:#fff;color:var(--net-ink);font:13px system-ui }
+.net-card form .net-button { justify-self:start }
+.net-hint,.net-card .net-hint { font-size:12px;color:var(--net-muted);line-height:1.5 }
+.net-error { color:#b91c1c;background:#fff1f2;border:1px solid #fecaca;border-radius:8px;padding:9px 12px;grid-column:1/-1 }
+.net-chip { display:inline-flex;align-items:center;border-radius:999px;padding:4px 8px;font-size:11px;font-weight:700;background:#e2e8f0;color:#475569;white-space:nowrap; }
+.net-chip.connected,.net-chip.healthy,.net-chip.pass,.net-chip.observed { background:#d1fae5;color:#047857 }
+.net-chip.error,.net-chip.fail,.net-chip.unhealthy { background:#fee2e2;color:#b91c1c }
+.net-chip.connecting,.net-chip.stale,.net-chip.unknown { background:#fef3c7;color:#92400e }
+.net-chip.lab,.net-chip.planned { background:#dbeafe;color:#1d4ed8 }
+.net-connection-main { display:flex;align-items:center;gap:10px;padding:11px 0 }
+.net-connection-main strong { font-size:19px;letter-spacing:-.03em }.net-connection-main p { margin:0;color:var(--net-muted);font-size:12px }
+.net-state-icon { display:grid;place-items:center;width:42px;height:42px;border-radius:10px;background:#e2e8f0;color:#475569 }.net-state-icon.connected { background:#d1fae5;color:#047857 }.net-state-icon svg {width:24px;height:24px}
+.net-details { margin:7px 0;display:grid;gap:5px }
+.net-details > div { display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--net-line);padding:4px 0;gap:10px }
+.net-details dt { color:var(--net-muted);font-size:12px }.net-details dd { margin:0;text-align:right;overflow-wrap:anywhere;font-size:13px;font-weight:600 }
+.net-details.compact { margin-bottom:12px }
+.net-weights { margin:10px 0;color:var(--net-muted);font-size:12px }.net-weights summary { cursor:pointer;font-weight:600 }
+.net-weights-grid { margin-top:6px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) }
+.net-recommendation { background:#eff6ff;border-radius:8px;padding:10px;font-size:13px }
+.net-candidate,.net-user { display:flex;gap:8px;align-items:center;justify-content:space-between;border-bottom:1px solid var(--net-line);padding:8px 0 }
+.net-candidate small,.net-user span { display:block;color:var(--net-muted);font-size:11px;line-height:1.3 }
+.net-user > div { flex:1 }.net-user select { width:110px }.net-user .net-button { width:auto;white-space:normal }
+.net-flow { display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap }
+.net-flow span { padding:10px;color:#1e40af;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-weight:600 }.net-flow svg { transform:rotate(180deg);width:17px }
+.net-gateway-list,.net-place-list,.net-evidence { display:grid;gap:8px;margin:9px 0 }
+.net-gateway { padding:10px;border:1px solid var(--net-line);border-radius:9px }.net-gateway p,.net-gateway small { font-size:12px;color:var(--net-muted);margin:4px 0 }
+.net-place-list button { text-align:left;justify-content:start }
+.net-evidence > div { border:1px solid var(--net-line);border-radius:9px;padding:8px }.net-evidence .net-chip { float:right }.net-evidence p { font-size:12px;clear:both }.net-evidence small { display:block;overflow-wrap:anywhere }
+.net-metrics { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px }.net-metrics > div { border:1px solid var(--net-line);border-radius:8px;padding:9px;background:#f8fafc }.net-metrics dt { font-size:11px;color:var(--net-muted) }.net-metrics dd { font-size:18px;font-weight:700;margin:5px 0 0;font-variant-numeric:tabular-nums }
+.net-table-wrap { overflow:auto;max-height:340px }.net-table { width:100%;border-collapse:collapse;font-size:12px;text-align:left }.net-table th,.net-table td { padding:7px 6px;border-bottom:1px solid var(--net-line);white-space:nowrap }.net-table th { color:var(--net-muted) }
+.net-text-button { color:#1d4ed8;border:0;background:transparent;cursor:pointer;font-weight:700;margin-left:6px }
+.net-footer { display:flex;gap:7px;align-items:center;justify-content:center;padding:7px;background:#fff;border-top:1px solid var(--net-line);color:var(--net-muted);font-size:11px;flex-shrink:0 }
+.net-auth-layout { flex:1;overflow:auto;display:grid;align-content:center;justify-content:center;gap:12px;padding:20px }
+.net-auth-card { max-width:430px; width:min(430px,calc(100vw - 40px));padding:26px }.net-auth-icon { width:48px;height:48px;display:grid;place-items:center;background:#dbeafe;color:#1d4ed8;border-radius:12px;margin:0 0 13px }.net-auth-icon svg { width:28px;height:28px }
+@media(max-width:760px) {
+  .network-grid { grid-template-columns:1fr }.net-header { gap:8px }.net-account { order:3;margin-left:auto }
+  .net-main { padding:14px }.net-title h1 { font-size:23px }.net-header .net-button { min-height:34px }
+  .net-metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }.net-user { flex-wrap:wrap }
+  .network-map { height:240px }.net-brand strong { font-size:18px }
+}
+.net-card .net-recovery-toggle { display:flex; align-items:center; gap:7px; margin-top:13px }
+.net-recovery-toggle input { width:16px; min-height:16px; accent-color:#1d4ed8; margin:0 }
+
+.dot.egress { background:#14b8a6;border:1px solid #0f766e }
+.dot.target-line { width:22px;height:0;border-top:2px dashed #d97706;border-radius:0 }

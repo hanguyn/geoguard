@@ -18,6 +18,7 @@ import type { BrowserPosition, Coordinates, EvaluationResult, GeoIPProfile, Live
 import './App.css'
 
 const LiveGeoIPPanel = lazy(() => import('./components/LiveGeoIPPanel').then((module) => ({ default: module.LiveGeoIPPanel })))
+const NetworkConsole = lazy(() => import('./components/NetworkConsole').then((module) => ({ default: module.NetworkConsole })))
 
 type Action = 'start' | 'stop' | 'verify' | 'run'
 const disabledGeoIP: GeoIPProfile = { id: 'none', label: 'Không dùng GeoIP', coordinates: null }
@@ -26,7 +27,7 @@ function resultKey(target: Coordinates | null, session: string | null, real: Bro
   return JSON.stringify([target, session, session ? null : real, accuracy, profile])
 }
 
-export default function App() {
+function LocationWorkspace({ onNetwork }: { onNetwork: () => void }) {
   const [tab, setTab] = useState(0)
   const [device, setDevice] = useState<DevicePoint | null>(null)
   const [real, setReal] = useState<BrowserPosition | null>(null)
@@ -261,7 +262,7 @@ export default function App() {
       <MapView device={device} target={target} simulation={simulation} activePoint={activePoint}
         real={real?.coordinates ?? null} geoip={selectedProfile}
         focus={focus} mode={mapMode} onMode={setMapMode} onPick={selectPoint} />
-      <GeoSimulator tab={tab} onTab={setTab} active={Boolean(status?.active)} ready={status !== null} action={action}
+      <GeoSimulator onOpenNetwork={onNetwork} tab={tab} onTab={setTab} active={Boolean(status?.active)} ready={status !== null} action={action}
         canStart={Boolean(target && simulation)} onAction={(next) => { void execute(next) }} error={actionError || syncError}
         panels={[
           <>
@@ -311,4 +312,19 @@ export default function App() {
         ]} />
     </main>
   )
+}
+
+export default function App() {
+  const [networkOpen, setNetworkOpen] = useState(false)
+  const [networkMounted, setNetworkMounted] = useState(false)
+  function openNetwork() {
+    setNetworkMounted(true)
+    setNetworkOpen(true)
+  }
+  return <>
+    <div inert={networkOpen}><LocationWorkspace onNetwork={openNetwork} /></div>
+    {networkMounted && <div hidden={!networkOpen}>
+      <Suspense fallback={<p role="status">Đang tải Control Plane…</p>}><NetworkConsole onBack={() => setNetworkOpen(false)} /></Suspense>
+    </div>}
+  </>
 }

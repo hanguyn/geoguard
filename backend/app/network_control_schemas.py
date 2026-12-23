@@ -1,0 +1,282 @@
+import base64
+import binascii
+import ipaddress
+import re
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+GatewayHealth = Literal["healthy", "unhealthy", "unavailable", "planned", "stale"]
+AgentState = Literal["disconnected", "connecting", "connected", "error", "unavailable"]
+
+
+def normalize_region(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{0,23}", value):
+        raise ValueError("Mã khu vực phải gồm chữ cái, số hoặc dấu gạch ngang.")
+    return value
+
+
+def valid_gateway_id(value: str | None) -> str | None:
+    if value is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", value):
+        raise ValueError("Mã gateway chỉ nhận chữ thường, số và dấu gạch ngang.")
+    return value
+
+
+def validate_endpoint(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if value.startswith("["):
+        match = re.fullmatch(r"\[([^\]]+)\]:(\d{1,5})", value)
+        if match is None:
+            raise ValueError("Địa chỉ endpoint IPv6 phải có dạng [địa-chỉ]:cổng.")
+        host, port = match.groups()
+        if "%" in host:
+            raise ValueError("Không hỗ trợ phạm vi giao diện trong endpoint.")
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError as exc:
+            raise ValueError("Endpoint IPv6 không hợp lệ.") from exc
+    else:
+        match = re.fullmatch(r"([a-zA-Z0-9.-]+):(\d{1,5})", value)
+        if match is None:
+            raise ValueError("Endpoint phải có dạng máy-chủ:cổng.")
+        host, port = match.groups()
+        if len(host) > 253 or any(
+            not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in host.split(".")
+        ):
+            raise ValueError("Tên máy chủ không hợp lệ.")
+    if not 1 <= int(port) <= 65535:
+        raise ValueError("Cổng endpoint ngoài phạm vi hợp lệ.")
+    return value
+
+
+class GatewayRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    id: str
+    label: str = Field(min_length=2, max_length=120)
+    region: str
+    country_code: str | None = None
+    city: str | None = Field(default=None, min_length=1, max_length=120)
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+    endpoint: str | None = Field(default=None, max_length=255)
+    public_key: str | None = Field(default=None, max_length=44)
+
+    @field_validator("id")
+    @classmethod
+    def id_format(cls, value: str) -> str:
+        valid_gateway_id(value)
+        return value
+
+    @field_validator("region")
+    @classmethod
+    def region_format(cls, value: str) -> str:
+        normalized = normalize_region(value)
+        if normalized == "LAB":
+            raise ValueError("LAB là khu vực dành riêng cho môi trường Docker.")
+        assert normalized is not None
+        return normalized
+
+    @field_validator("country_code")
+    @classmethod
+    def country_format(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        code = value.upper()
+        if not re.fullmatch(r"[A-Z]{2}", code):
+            raise ValueError("Mã quốc gia phải gồm hai chữ cái.")
+        return code
+
+    @field_validator("endpoint")
+    @classmethod
+    def endpoint_format(cls, value: str | None) -> str | None:
+        return validate_endpoint(value)
+
+    @field_validator("public_key")
+    @classmethod
+    def public_key_format(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            decoded = base64.b64decode(value, validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Public key WireGuard không hợp lệ.") from exc
+        if len(decoded) != 32 or base64.b64encode(decoded).decode("ascii") != value:
+            raise ValueError("Public key WireGuard phải là 32 byte Base64.")
+        return value
+
+    @model_validator(mode="after")
+    def coordinate_pair(self) -> "GatewayRegistration":
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Cần cung cấp cả vĩ độ và kinh độ.")
+        if self.id == "lab-01":
+            raise ValueError("Mã lab-01 dành riêng cho môi trường Docker.")
+        return self
+
+
+class GatewayMetrics(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    gateway_id: str | None = None
+    latency_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    packet_loss_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    load_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    bandwidth_mbps: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    monitored_at: AwareDatetime | None = None
+    cpu_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    memory_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    throughput_mbps: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    active_connections: int | None = Field(default=None, ge=0)
+    cpu_scope: str | None = None
+    memory_scope: str | None = None
+    measurement_scope: str | None = None
+    probe_kind: str | None = None
+
+
+class AgentStatus(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    configured_gateway_ids: list[str] = Field(default_factory=list, max_length=64)
+    state: Literal["disconnected", "connecting", "connected", "error"]
+    gateway_id: str | None = None
+    handshake_at: AwareDatetime | None = None
+    rx_bytes: int = Field(default=0, ge=0)
+    tx_bytes: int = Field(default=0, ge=0)
+    error: str | None = Field(default=None, max_length=512)
+    checks: dict[str, Any] = Field(default_factory=dict)
+    scope: str | None = None
+
+
+class NetworkStatus(BaseModel):
+    available: bool
+    state: AgentState
+    gateway_id: str | None = None
+    configured_gateway_ids: list[str] = Field(default_factory=list)
+    handshake_at: AwareDatetime | None = None
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
+    metrics: GatewayMetrics = Field(default_factory=GatewayMetrics)
+    reason: str | None = None
+    scope: str | None = None
+    checks: dict[str, Any] = Field(default_factory=dict)
+
+
+class MonitoringSnapshot(BaseModel):
+    state: AgentState
+    gateway_id: str | None
+    observed_at: AwareDatetime
+    metrics: GatewayMetrics
+
+
+class GatewayView(BaseModel):
+    id: str
+    label: str
+    region: str
+    country_code: str | None
+    city: str | None
+    latitude: float | None
+    longitude: float | None
+    endpoint: str | None
+    public_key: str | None
+    kind: Literal["lab", "remote"]
+    available: bool
+    status: GatewayHealth
+    metrics: GatewayMetrics
+    reason: str
+
+
+class RoutingWeights(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    latency: float = Field(default=0.35, ge=0, le=1, allow_inf_nan=False)
+    packet_loss: float = Field(default=0.30, ge=0, le=1, allow_inf_nan=False)
+    load: float = Field(default=0.20, ge=0, le=1, allow_inf_nan=False)
+    bandwidth: float = Field(default=0.15, ge=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def positive_sum(self) -> "RoutingWeights":
+        if sum(self.model_dump().values()) <= 0:
+            raise ValueError("Tổng trọng số phải lớn hơn 0.")
+        return self
+
+
+class RecommendationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    region: str | None = None
+    weights: RoutingWeights = Field(default_factory=RoutingWeights)
+
+    @field_validator("region")
+    @classmethod
+    def region_format(cls, value: str | None) -> str | None:
+        return normalize_region(value)
+
+
+class RoutingCandidate(BaseModel):
+    gateway_id: str
+    label: str
+    eligible: bool
+    score: int | None = None
+    reason: str
+    components: dict[str, int | None] = Field(default_factory=dict)
+
+
+class RoutingRecommendation(BaseModel):
+    selected_gateway_id: str | None
+    candidates: list[RoutingCandidate]
+
+
+class ConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gateway_id: str | None = None
+    region: str | None = None
+
+    @field_validator("gateway_id")
+    @classmethod
+    def id_format(cls, value: str | None) -> str | None:
+        return valid_gateway_id(value)
+
+    @field_validator("region")
+    @classmethod
+    def region_format(cls, value: str | None) -> str | None:
+        return normalize_region(value)
+
+    @model_validator(mode="after")
+    def one_target(self) -> "ConnectRequest":
+        if self.gateway_id is not None and self.region is not None:
+            raise ValueError("Chọn gateway cụ thể hoặc khu vực.")
+        return self
+
+
+class SecurityVerification(BaseModel):
+    available: bool
+    gateway_id: str | None = None
+    checked_at: AwareDatetime | None = None
+    handshake_at: AwareDatetime | None = None
+    checks: dict[str, Any] = Field(default_factory=dict)
+    reason: str | None = None
+    scope: str | None = None
+
+
+class SessionView(BaseModel):
+    id: str
+    gateway_id: str
+    started_at: datetime
+    ended_at: datetime | None
+    state: Literal["connected", "disconnected", "error"]
+
+
+class RecoveryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+
+
+class RecoveryStatus(BaseModel):
+    available: bool
+    enabled: bool | None = None
+    attempts: int | None = Field(default=None, ge=0)
+    last_attempt_at: AwareDatetime | None = None
+    armed: bool | None = None
+    reason: str | None = None
