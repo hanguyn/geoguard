@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import { Activity, ArrowLeft, ArrowRight, ChartNoAxesCombined, Globe2, Lock, LogOut, Network, Router, ShieldCheck, Users, Wifi } from 'lucide-react'
 import type { Coordinates } from '../types'
-import type { AuthResponse, AuthStatus, FailoverEvent, Gateway, GatewayMonitoringSample, MonitoringSample, NetworkState, RecoveryStatus, Recommendation, SecurityReport, SessionRecord, User, Weights } from '../networkTypes'
+import type { AuthResponse, AuthStatus, FailoverEvent, Gateway, GatewayMonitoringSample, LabOutage, MonitoringSample, NetworkState, RecoveryStatus, Recommendation, SecurityReport, SessionRecord, User, Weights } from '../networkTypes'
 import { dateTime, failoverOutcomeLabels, fmt } from '../networkFormat'
 import { networkClient, networkError } from '../networkApi'
 import { REGIONS } from '../networkRegions'
@@ -10,6 +10,7 @@ import { NetworkAuth } from './NetworkAuth'
 import { NetworkBenchmark } from './NetworkBenchmark'
 import { NetworkAccounts } from './NetworkAccounts'
 import { NetworkGatewayManager } from './NetworkGatewayManager'
+import { NetworkLabDemo } from './NetworkLabDemo'
 import { NetworkLocationTools } from './NetworkLocationTools'
 import { NetworkMap } from './NetworkMap'
 import { NetworkRouting } from './NetworkRouting'
@@ -56,6 +57,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
   const [metricsHistory, setMetricsHistory] = useState<MonitoringSample[]>([])
   const [gatewayHistory, setGatewayHistory] = useState<GatewayMonitoringSample[]>([])
   const [failoverEvents, setFailoverEvents] = useState<FailoverEvent[]>([])
+  const [labOutage, setLabOutage] = useState<LabOutage | null>(null)
   const [syncedAt, setSyncedAt] = useState<string | null>(null)
   const statusIdentity = useRef<string | null>(null)
   const failoverIdentity = useRef<string | null>(null)
@@ -94,7 +96,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
     statusIdentity.current = null; failoverIdentity.current = null; verificationGeneration.current += 1
     setToken(null); setUser(null); setStatus(null); setGateways([]); setSessions([])
     setRecommendation(null); setSelectedGatewayId(null); setVerification(null); setRecovery(null); setMetricsHistory([])
-    setGatewayHistory([]); setFailoverEvents([]); setSyncedAt(null)
+    setGatewayHistory([]); setFailoverEvents([]); setLabOutage(null); setSyncedAt(null)
     setCurrentPublicIP(null); setPreviousPublicIP(null); setShowPublicIP(false)
     setInspected(null); setFocus(null); setPicked(null); setError(''); setPollError(''); setBusy('')
     setRegion('LAB'); setWeights(defaultWeights); setTab('overview')
@@ -114,7 +116,7 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
     let timer: ReturnType<typeof setTimeout>
     async function poll() {
       try {
-        const [s, g, h, r, m, gm, f] = await Promise.all([
+        const [s, g, h, r, m, gm, f, outage] = await Promise.all([
           api.get<NetworkState>('/status', { signal: controller.signal }),
           api.get<Gateway[]>('/gateways', { signal: controller.signal }),
           api.get<SessionRecord[]>('/sessions', { signal: controller.signal }),
@@ -122,10 +124,14 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
           api.get<MonitoringSample[]>('/monitoring/history', { params: { limit: 100 }, signal: controller.signal }),
           api.get<GatewayMonitoringSample[]>('/monitoring/gateways/history', { params: { limit: 100 }, signal: controller.signal }),
           api.get<FailoverEvent[]>('/failover/events', { signal: controller.signal }),
+          api.get<LabOutage>('/lab/outage', { signal: controller.signal }).catch((failure) => {
+            if (isAxiosError(failure) && failure.response?.status === 401) throw failure
+            return null
+          }),
         ])
         if (controller.signal.aborted || currentToken.current !== token) return
         acceptStatus(s.data); setGateways(g.data); setSessions(h.data); setRecovery(r.data); setPollError('')
-        setMetricsHistory(m.data); setGatewayHistory(gm.data); acceptFailoverEvents(f.data); setSyncedAt(new Date().toISOString())
+        setMetricsHistory(m.data); setGatewayHistory(gm.data); acceptFailoverEvents(f.data); setLabOutage(outage?.data ?? null); setSyncedAt(new Date().toISOString())
       } catch (failure) {
         if (!controller.signal.aborted && currentToken.current === token) {
           if (isAxiosError(failure) && failure.response?.status === 401) clearSession()
@@ -231,6 +237,18 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
       const { data } = await api.post<RecoveryStatus>('/recovery', { enabled })
       if (!isCurrent()) return
       setRecovery(data)
+      setRevision((value) => value + 1)
+    })
+  }
+
+  async function setDemoOutage(gatewayId: string | null) {
+    if (user?.role !== 'admin') return
+    const action = gatewayId ? 'outage' : 'restore'
+    await perform(action, async (isCurrent) => {
+      const { data } = await api.post<LabOutage>(`/lab/${action}`, gatewayId ? { gateway_id: gatewayId } : {})
+      if (!isCurrent()) return
+      setLabOutage(data)
+      invalidateVerification()
       setRevision((value) => value + 1)
     })
   }
@@ -355,7 +373,11 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
           </section></div>}
         {tab === 'monitoring' && <NetworkMonitoring status={status} gateways={gateways} history={metricsHistory}
           gatewayHistory={gatewayHistory} sessions={sessions} failoverEvents={failoverEvents} syncedAt={syncedAt}>
-          <NetworkBenchmark api={api} gatewayId={activeGatewayId} canOperate={canOperate} busy={busy} perform={perform} />
+          <NetworkLabDemo outage={labOutage} status={status} gateways={gateways} recovery={recovery}
+            events={failoverEvents} isAdmin={user.role === 'admin'} busy={busy} stale={Boolean(pollError)}
+            onChange={(gatewayId) => void setDemoOutage(gatewayId)} />
+          <NetworkBenchmark api={api} gatewayId={activeGatewayId} canOperate={canOperate} busy={busy}
+            outageActive={labOutage?.active === true} perform={perform} />
         </NetworkMonitoring>}
         {tab === 'accounts' && <NetworkAccounts api={api} current={user} active />}
       </main>

@@ -112,7 +112,15 @@ docker compose -f compose.yaml -f compose.network.yaml up -d --wait vpn-gateway 
 
 3. Kết nối lại và chạy kiểm chứng tuyến/handshake để xác nhận peer mới. Các khóa private vẫn nằm trong volume riêng. Xoay khóa cần cập nhật tất cả peer cùng lúc; tránh đưa file khóa vào mã nguồn, bản sao SQLite hoặc ảnh chụp màn hình.
 
-### Kịch bản demo Automatic Failover
+### Kịch bản demo Automatic Failover trên giao diện
+
+1. Đăng nhập bằng tài khoản admin. Trong **VPN**, kết nối một Gateway của Lab Docker và bật **Tự động khôi phục kết nối**. Cần ít nhất một Gateway dự phòng khỏe trong cùng vùng.
+2. Mở **Monitoring**. Ở thẻ **Thử chuyển Gateway khi mất kết nối**, bấm **Mô phỏng sự cố 60 giây**. Agent chặn đường đến Gateway đang dùng bằng một tuyến IPv4 riêng trong container của nó. Gateway và mạng máy Windows vẫn hoạt động.
+3. Chờ phép đo tunnel phát hiện sự cố. Routing Engine dùng trọng số của phiên để chọn peer dự phòng. Theo dõi trạng thái Gateway đích và **Lịch sử chuyển Gateway**. Thời lượng ghi trong bảng tính từ lúc bắt đầu kết nối lại đến khi agent xác nhận thành công.
+4. Nhấn **Khôi phục Gateway** để gỡ chặn sớm hoặc để bộ đếm hết 60 giây. Ngắt phiên cũng gỡ chặn. Sau khi phục hồi, Gateway ban đầu có thể được chọn lại khi đủ điều kiện. Phiên đang kết nối qua Gateway dự phòng tiếp tục ở đó.
+5. Kiểm chứng trạng thái trong **Security**. Dừng mô phỏng trước khi chạy iPerf3.
+
+### Kịch bản dừng container Gateway bằng Docker Compose
 
 1. Chọn **Lab Docker** ở VPN, dùng trọng số chỉ ưu tiên độ trễ nếu muốn demo thứ tự ổn định và kết nối `lab-01`.
 2. Bật **Tự động khôi phục kết nối**. Mở Monitoring để theo dõi số đo và lịch sử chuyển gateway.
@@ -145,6 +153,9 @@ Các API mạng sử dụng prefix `/api/network`. Sau khi login, gửi `Authori
 | `GET /monitoring/history?limit=100` | Đã đăng nhập | Lịch sử telemetry theo phiên trong SQLite |
 | `GET /monitoring/gateways/history?limit=100` | Đã đăng nhập | Lịch sử đo từng gateway |
 | `GET /failover/events` | Đã đăng nhập | Lịch sử chuyển gateway, thời lượng và kết quả |
+| `GET /lab/outage` | Đã đăng nhập | Trạng thái chặn Gateway trong lab và hạn tự gỡ |
+| `POST /lab/outage` | Admin | Chặn Gateway đang dùng trong 60 giây, nhận `{"gateway_id":"lab-01"}` |
+| `POST /lab/restore` | Admin | Gỡ chặn sớm với body `{}` |
 | `POST /benchmark` | Operator/Admin | Đo TCP hai chiều của Gateway đang kết nối, tùy chọn gửi `{"gateway_id":"lab-01"}` |
 | `GET /benchmarks?limit=20` | Đã đăng nhập | Lịch sử phép đo mới nhất, tối đa 200 dòng |
 | `GET /benchmarks/export-csv` | Đã đăng nhập | CSV UTF-8 BOM gồm mã phép đo, Gateway, thời điểm UTC, tốc độ, thời lượng, số lần gửi lại |

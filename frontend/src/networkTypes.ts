@@ -104,3 +104,10 @@ export type BenchmarkRecord = {
   upload_retransmits: number
   download_retransmits: number
 }
+
+export type LabOutage = {
+  active: boolean
+  gateway_id: string | null
+  started_at: string | null
+  expires_at: string | null
+}

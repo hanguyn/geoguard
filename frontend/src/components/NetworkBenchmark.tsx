@@ -15,11 +15,12 @@ function Rate({ value, peak, direction }: { value: number; peak: number; directi
   </td>
 }
 
-export function NetworkBenchmark({ api, gatewayId, canOperate, busy, perform }: {
+export function NetworkBenchmark({ api, gatewayId, canOperate, busy, outageActive, perform }: {
   api: AxiosInstance
   gatewayId: string | null
   canOperate: boolean
   busy: string
+  outageActive: boolean
   perform: (name: string, action: (isCurrent: () => boolean) => Promise<void>) => Promise<void>
 }) {
   const [records, setRecords] = useState<BenchmarkRecord[] | null>(null)
@@ -44,7 +45,7 @@ export function NetworkBenchmark({ api, gatewayId, canOperate, busy, perform }: 
   }, [api, measuring, reload])
 
   async function measure() {
-    if (!gatewayId || !canOperate) return
+    if (!gatewayId || !canOperate || outageActive) return
     await perform('benchmark', async (isCurrent) => {
       const { data } = await api.post<BenchmarkRecord>('/benchmark', { gateway_id: gatewayId }, { timeout: 40000 })
       if (!isCurrent()) return
@@ -77,7 +78,7 @@ export function NetworkBenchmark({ api, gatewayId, canOperate, busy, perform }: 
     <p className="net-hint">iPerf3 tạo lưu lượng TCP tải lên và tải xuống giữa agent và Gateway qua WireGuard.
       Phép đo này khác với lưu lượng đang quan sát và băng thông khả dụng.</p>
     <div className="net-actions">
-      <button type="button" className="net-button primary" disabled={!canOperate || !gatewayId || Boolean(busy)}
+      <button type="button" className="net-button primary" disabled={!canOperate || !gatewayId || outageActive || Boolean(busy)}
         onClick={() => void measure()}><Play aria-hidden="true" />{measuring ? 'Đang đo…' : 'Chạy iPerf3'}</button>
       <button type="button" className="net-button secondary" disabled={!records?.length || Boolean(busy)}
         onClick={() => void exportCsv()}><Download aria-hidden="true" />{exporting ? 'Đang xuất…' : 'Xuất CSV iPerf3'}</button>

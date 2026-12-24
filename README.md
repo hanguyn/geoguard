@@ -73,6 +73,8 @@ Mở [GeoGuard Docker](http://localhost:8080), chọn **Mạng & VPN**, tạo t�
 
 Kết nối một Gateway, vào **Monitoring** rồi chọn **Chạy iPerf3** để đo tốc độ TCP hai chiều qua tunnel. Lịch sử cho phép so sánh từng Gateway và xuất CSV cho báo cáo thực nghiệm.
 
+Quản trị viên có thể demo failover ngay trên giao diện. Trong **VPN**, bật **Tự động khôi phục kết nối** khi có Gateway dự phòng. Tại **Monitoring**, chọn **Mô phỏng sự cố 60 giây** để quan sát quá trình chuyển tuyến và xem lịch sử.
+
 Xem [hướng dẫn Network Lab](docs/network-lab.md) để hiểu sáu module, thực hiện demo có kết nối thật và kiểm thử, xoay khóa, bật recovery hoặc chuẩn bị triển khai VPS.
 
 ## Demo và thống kê Tuần 4
