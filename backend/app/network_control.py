@@ -16,11 +16,14 @@ from sqlalchemy.exc import IntegrityError
 from .database import SessionLocal
 from .network_auth import AuthUser, audit_event, require_admin, require_operator, require_user
 from .network_control_models import (
-    NetworkFailoverEvent, NetworkGateway, NetworkGatewayMonitoringSnapshot, NetworkMonitoringSnapshot,
+    NetworkBenchmark, NetworkFailoverEvent, NetworkGateway, NetworkGatewayMonitoringSnapshot, NetworkMonitoringSnapshot,
     NetworkRecoveryPolicy, NetworkSession,
 )
 from .network_control_schemas import (
     AgentStatus,
+    BenchmarkMeasurement,
+    BenchmarkRequest,
+    BenchmarkResult,
     ConnectRequest,
     FailoverEvent,
     GatewayMetrics,
@@ -44,9 +47,11 @@ from .network_control_schemas import (
 router = APIRouter(prefix="/api/network", tags=["Network"])
 logger = logging.getLogger(__name__)
 session_lock = asyncio.Lock()
+benchmark_lock = asyncio.Lock()
 METRIC_TTL = timedelta(seconds=60)
 MONITOR_INTERVAL_SECONDS = 5
 MONITOR_HISTORY_LIMIT = 720
+BENCHMARK_HISTORY_LIMIT = 200
 SCORE_MAX = 1000
 RECOVERY_ATTEMPT_LIMIT = 3
 RECOVERY_BACKOFF_SECONDS = 5
@@ -69,6 +74,10 @@ LAB_GATEWAYS = [
 ]
 
 class AgentError(Exception):
+    pass
+
+
+class AgentConflict(AgentError):
     pass
 
 
@@ -96,7 +105,7 @@ async def agent_request(
         if url.scheme not in ("http", "https") or not url.host or url.userinfo or url.query or url.fragment:
             raise AgentError("Địa chỉ VPN agent không hợp lệ.")
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(20.0, connect=3.0),
+            timeout=httpx.Timeout(30.0 if path == "/benchmark" else 20.0, connect=3.0),
             headers={"Authorization": f"Bearer {token}"},
             trust_env=False,
             follow_redirects=False,
@@ -107,6 +116,8 @@ async def agent_request(
     except httpx.TimeoutException as exc:
         raise AgentError("VPN agent phản hồi quá chậm.") from exc
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 409:
+            raise AgentConflict("VPN agent đang bận hoặc gateway đã thay đổi.") from exc
         raise AgentError("VPN agent không xác nhận được thao tác.") from exc
     except (httpx.RequestError, httpx.InvalidURL) as exc:
         raise AgentError("Không kết nối được VPN agent.") from exc
@@ -322,7 +333,7 @@ def check_gateway(status: NetworkStatus, request: ConnectRequest) -> GatewayView
     return next(item for item in gateways if item.id == selection)
 
 
-def record_session(status: NetworkStatus, force_new: bool = False) -> None:
+def record_session(status: NetworkStatus, force_new: bool = False) -> str | None:
     """Store observed lifecycle without assuming an unreachable tunnel ended."""
     if status.state in ("unavailable", "connecting"):
         return
@@ -337,9 +348,11 @@ def record_session(status: NetworkStatus, force_new: bool = False) -> None:
                 record.ended_at = now
                 record.state = "error" if status.state == "error" else "disconnected"
         if status.state == "connected" and status.gateway_id and current is None:
-            session.add(NetworkSession(
+            current = NetworkSession(
                 id=str(uuid4()), gateway_id=status.gateway_id, started_at=now, state="connected",
-            ))
+            )
+            session.add(current)
+        return current.id if current else None
 
 
 def clean_metrics(measured: GatewayMetrics, now: datetime) -> GatewayMetrics:
@@ -641,6 +654,98 @@ async def security_verify(response: Response, public_ip: bool = False, user: Aut
 
 def utc_datetime(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def benchmark_history(limit: int) -> list[BenchmarkResult]:
+    with SessionLocal() as session:
+        records = session.scalars(select(NetworkBenchmark).order_by(NetworkBenchmark.id.desc()).limit(limit))
+        return [BenchmarkResult(
+            id=record.id,
+            gateway_id=record.gateway_id,
+            measured_at=utc_datetime(record.measured_at),
+            upload_mbps=record.upload_mbps,
+            download_mbps=record.download_mbps,
+            duration_ms=record.duration_ms,
+            upload_retransmits=record.upload_retransmits,
+            download_retransmits=record.download_retransmits,
+        ) for record in records]
+
+
+@router.get("/benchmarks", response_model=list[BenchmarkResult])
+def list_benchmarks(
+    response: Response,
+    limit: int = Query(default=100, ge=1, le=BENCHMARK_HISTORY_LIMIT),
+    user: AuthUser = Depends(require_user),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return benchmark_history(limit)
+
+
+async def active_benchmark_session(expected_gateway: str | None) -> tuple[str, str]:
+    status = await observe_status()
+    if not status.available:
+        raise HTTPException(503, status.reason)
+    session_id = record_session(status)
+    if (not session_id or status.gateway_id not in LAB_IDS or not status.handshake_at
+            or status.checks.get("kill_switch_active") is not True
+            or status.checks.get("interface_exists") is not True):
+        raise HTTPException(409, "Cần kết nối WireGuard đang hoạt động và bật kill switch để đo iPerf3.")
+    if expected_gateway is not None and status.gateway_id != expected_gateway:
+        raise HTTPException(409, "Gateway đang hoạt động đã thay đổi. Hãy chọn lại trước khi đo.")
+    return status.gateway_id, session_id
+
+
+def save_benchmark(measurement: BenchmarkMeasurement) -> BenchmarkResult:
+    with SessionLocal.begin() as session:
+        record = NetworkBenchmark(**measurement.model_dump())
+        session.add(record)
+        session.flush()
+        result = BenchmarkResult(id=record.id, **measurement.model_dump())
+        cutoff = session.scalar(select(NetworkBenchmark.id).order_by(
+            NetworkBenchmark.id.desc()).offset(BENCHMARK_HISTORY_LIMIT).limit(1))
+        if cutoff is not None:
+            session.execute(delete(NetworkBenchmark).where(NetworkBenchmark.id <= cutoff))
+        return result
+
+
+@router.post("/benchmark", response_model=BenchmarkResult, status_code=201)
+async def run_benchmark(
+    response: Response,
+    request: BenchmarkRequest | None = None,
+    user: AuthUser = Depends(require_operator),
+):
+    response.headers["Cache-Control"] = "no-store"
+    gateway_id = None
+    try:
+        if benchmark_lock.locked():
+            raise HTTPException(409, "Một phép đo iPerf3 đang chạy. Hãy đợi phép đo hoàn tất.")
+        async with benchmark_lock:
+            async with session_lock:
+                gateway_id, session_id = await active_benchmark_session(request.gateway_id if request else None)
+            # Keep monitoring and explicit disconnect available during the transfer.
+            # The agent serializes peer changes; only persist a still-current session.
+            started_at = datetime.now(timezone.utc)
+            payload = await agent_request("POST", "/benchmark", {"gateway_id": gateway_id})
+            measurement = BenchmarkMeasurement.model_validate(payload)
+            measured_at = utc_datetime(measurement.measured_at)
+            if (measurement.gateway_id != gateway_id or measured_at < started_at - timedelta(seconds=5)
+                    or measured_at > datetime.now(timezone.utc) + timedelta(seconds=5)):
+                raise HTTPException(502, "Kết quả iPerf3 sai gateway hoặc thời gian đo không hợp lệ.")
+            async with session_lock:
+                _, confirmed_id = await active_benchmark_session(gateway_id)
+                if confirmed_id != session_id:
+                    raise HTTPException(409, "Phiên WireGuard đã thay đổi trong lúc đo iPerf3.")
+                result = save_benchmark(measurement.model_copy(update={"measured_at": measured_at}))
+    except (AgentError, HTTPException, ValidationError) as exc:
+        audit_event(user, "network.benchmark", "failure", gateway_id)
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, ValidationError):
+            raise HTTPException(502, "VPN agent trả về dữ liệu iPerf3 không hợp lệ.") from exc
+        raise HTTPException(409 if isinstance(exc, AgentConflict) else 503, str(exc)) from exc
+
+    audit_event(user, "network.benchmark", "success", gateway_id)
+    return result
 
 
 def recovery_policy(session) -> NetworkRecoveryPolicy:

@@ -300,3 +300,35 @@ class RecoveryStatus(BaseModel):
     region: str | None = None
     last_event: FailoverEvent | None = None
     reason: str | None = None
+
+
+class BenchmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gateway_id: str | None = None
+
+    @field_validator("gateway_id")
+    @classmethod
+    def id_format(cls, value: str | None) -> str | None:
+        return valid_gateway_id(value)
+
+
+class BenchmarkMeasurement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gateway_id: str
+    measured_at: AwareDatetime
+    upload_mbps: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    download_mbps: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    duration_ms: int = Field(strict=True, gt=0, le=60_000)
+    upload_retransmits: int = Field(strict=True, ge=0, le=2**63 - 1)
+    download_retransmits: int = Field(strict=True, ge=0, le=2**63 - 1)
+
+    @field_validator("measured_at", mode="before")
+    @classmethod
+    def timestamp_format(cls, value: Any) -> Any:
+        if not isinstance(value, (datetime, str)):
+            raise ValueError("Thời điểm đo phải có múi giờ.")
+        return value
+
+
+class BenchmarkResult(BenchmarkMeasurement):
+    id: int

@@ -78,3 +78,16 @@ class NetworkFailoverEvent(Base):
     duration_ms: Mapped[int | None]
     outcome: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str] = mapped_column(String(256))
+
+
+class NetworkBenchmark(Base):
+    __tablename__ = "network_benchmarks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    gateway_id: Mapped[str] = mapped_column(String(32))
+    measured_at: Mapped[datetime]
+    upload_mbps: Mapped[float]
+    download_mbps: Mapped[float]
+    duration_ms: Mapped[int]
+    upload_retransmits: Mapped[int]
+    download_retransmits: Mapped[int]

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .benchmark_export import router as benchmark_export_router
 from .database import SessionLocal, initialize_database
 from .models import TestRun
 from .network_auth import router as network_auth_router
@@ -38,6 +39,7 @@ app.include_router(simulation_router)
 app.include_router(results_router)
 app.include_router(network_auth_router)
 app.include_router(network_router)
+app.include_router(benchmark_export_router)
 app.include_router(network_location_router)
 app.add_middleware(
     CORSMiddleware,
