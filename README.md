@@ -71,6 +71,8 @@ docker compose -f compose.yaml -f compose.network.yaml ps -a
 
 Mở [GeoGuard Docker](http://localhost:8080), chọn **Mạng & VPN**, tạo tài khoản admin đầu tiên từ localhost rồi chọn khu vực Lab Docker. Các phần Overview, Location, VPN, Gateways, Security, Monitoring và Accounts hỗ trợ quản lý kết nối, tra IP/địa chỉ, kiểm tra đường truyền, xem tình trạng từng gateway, dashboard biểu đồ, lịch sử chuyển gateway và phân quyền.
 
+Kết nối một Gateway, vào **Monitoring** rồi chọn **Chạy iPerf3** để đo tốc độ TCP hai chiều qua tunnel. Lịch sử cho phép so sánh từng Gateway và xuất CSV cho báo cáo thực nghiệm.
+
 Xem [hướng dẫn Network Lab](docs/network-lab.md) để hiểu sáu module, thực hiện demo có kết nối thật và kiểm thử, xoay khóa, bật recovery hoặc chuẩn bị triển khai VPS.
 
 ## Demo và thống kê Tuần 4

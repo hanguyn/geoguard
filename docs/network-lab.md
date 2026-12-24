@@ -73,6 +73,16 @@ Các gateway có khóa WireGuard riêng; agent thiết lập một tunnel đến
 
 Trọng số mặc định API gồm 35% độ trễ, 30% mất gói, 20% tải và 15% băng thông. Giao diện cho phép chỉnh trọng số, API chuẩn hóa theo tổng trọng số lớn hơn 0. CPU/RAM sử dụng số liệu cgroup của agent (RAM giới hạn 256 MiB trong lab). Mức tải lấy từ CPU cgroup của gateway qua private probe. Băng thông khả dụng chưa có phép đo và được giữ null.
 
+## Đo tốc độ tunnel bằng iPerf3
+
+1. Đăng nhập bằng tài khoản admin hoặc operator. Trong **VPN**, kết nối một Gateway của Lab Docker.
+2. Mở **Monitoring → Đo tốc độ tunnel bằng iPerf3** và bấm **Chạy iPerf3**. Agent tạo một luồng TCP tải lên trong 3 giây, sau đó đo chiều tải xuống trong 3 giây. Hãy giữ kết nối cho đến khi kết quả xuất hiện.
+3. Để so sánh, chọn Gateway khác trong **VPN**, bấm **Kết nối lại** rồi đo lần nữa. Bảng lịch sử hiển thị 20 lần đo mới nhất. Nút **Xuất CSV iPerf3** tải tối đa 200 bản ghi trong SQLite. Viewer có quyền đọc và xuất lịch sử.
+
+Mỗi lần đo chỉ đi giữa hai địa chỉ tunnel nội bộ qua WireGuard, đến máy chủ iPerf3 trên cổng 5201. Không công bố cổng này ra máy Windows. Agent kiểm tra peer, route, handshake và kill switch trước và sau phép đo. Backend chỉ lưu kết quả đủ hai chiều của cùng phiên, từ chối phép đo trùng lặp đang chạy và ghi nhận thao tác vào audit.
+
+Các giá trị Mbps phản ánh dữ liệu TCP bên nhận trong thời gian đo. Số lần gửi lại lấy từ bên gửi. Phép đo tạo lưu lượng trong lab, vì vậy biểu đồ throughput có thể tăng trong lúc chạy. Kết quả thay đổi theo điều kiện netem và tải máy Docker. Đây là tải thử trên tunnel cục bộ; chỉ số băng thông khả dụng của Routing Engine vẫn để trống. Tham khảo [hướng dẫn iPerf3](https://software.es.net/iperf/invoking.html).
+
 ## Bảo mật và Automatic Recovery
 
 - Dịch vụ provision sinh khóa riêng WireGuard tại từng volume của agent và gateway. Khóa và token nội bộ nằm trong các Docker volume riêng, gồm volume khóa cho từng gateway, `vpn-agent-keys` và `vpn-agent-token`, được mount chỉ đọc ở container sử dụng. Chỉ token agent được chia sẻ giữa backend và agent.
@@ -135,6 +145,9 @@ Các API mạng sử dụng prefix `/api/network`. Sau khi login, gửi `Authori
 | `GET /monitoring/history?limit=100` | Đã đăng nhập | Lịch sử telemetry theo phiên trong SQLite |
 | `GET /monitoring/gateways/history?limit=100` | Đã đăng nhập | Lịch sử đo từng gateway |
 | `GET /failover/events` | Đã đăng nhập | Lịch sử chuyển gateway, thời lượng và kết quả |
+| `POST /benchmark` | Operator/Admin | Đo TCP hai chiều của Gateway đang kết nối, tùy chọn gửi `{"gateway_id":"lab-01"}` |
+| `GET /benchmarks?limit=20` | Đã đăng nhập | Lịch sử phép đo mới nhất, tối đa 200 dòng |
+| `GET /benchmarks/export-csv` | Đã đăng nhập | CSV UTF-8 BOM gồm mã phép đo, Gateway, thời điểm UTC, tốc độ, thời lượng, số lần gửi lại |
 | `POST /gateways` | Admin | Đăng ký Gateway |
 | `GET /routing/recommend?region=LAB`, `POST /routing/recommend` | Đã đăng nhập | Đề xuất Gateway theo trọng số |
 | `POST /connect`, `POST /reconnect`, `POST /disconnect` | Operator/Admin | Điều khiển kết nối |
