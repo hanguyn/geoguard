@@ -93,3 +93,14 @@ export type RecoveryStatus = {
 export type MonitoringSample = { state: string; gateway_id: string | null; observed_at: string; metrics: Metrics }
 
 export type GatewayMonitoringSample = { state: Gateway["status"]; gateway_id: string; observed_at: string; metrics: Metrics }
+
+export type BenchmarkRecord = {
+  id: number
+  gateway_id: string
+  measured_at: string
+  upload_mbps: number
+  download_mbps: number
+  duration_ms: number
+  upload_retransmits: number
+  download_retransmits: number
+}

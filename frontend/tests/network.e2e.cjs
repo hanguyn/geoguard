@@ -124,6 +124,15 @@ async function run() {
     assert.equal(disconnectedState.available, true, 'Expected actual agent, not missing infrastructure')
     assert.deepEqual([...disconnectedState.configured_gateway_ids].sort(), ['lab-01', 'lab-02', 'lab-03'], 'Expected all three WireGuard peers')
 
+    const reportUrl = api + '/benchmarks/export-csv'
+    const anonymousReport = await page.request.get(reportUrl)
+    assert.equal(anonymousReport.status(), 401, 'Anonymous users must not download benchmark results')
+    const initialHistory = await page.request.get(api + '/benchmarks', { headers: authHeaders(adminToken) })
+    assert.deepEqual(await initialHistory.json(), [], 'Expected an empty benchmark history on a fresh test database')
+    const disconnectedBenchmark = await page.request.post(api + '/benchmark', {
+      headers: authHeaders(adminToken), data: { gateway_id: 'lab-01' },
+    })
+    assert.equal(disconnectedBenchmark.status(), 409, 'A disconnected tunnel must not produce a measurement')
     const routing = page.locator('.net-card').filter({ has: page.getByRole('heading', { name: 'Chọn Gateway phù hợp' }) })
     const region = routing.locator('select')
     await region.selectOption('LAB')
@@ -171,6 +180,37 @@ async function run() {
 
     await selectTab(page, 'Monitoring')
     await page.getByRole('heading', { name: 'Telemetry hiện tại' }).waitFor()
+    const benchmark = page.locator('.net-benchmark')
+    await benchmark.getByRole('heading', { name: 'Đo tốc độ tunnel bằng iPerf3', exact: true }).waitFor()
+    const benchmarkButton = benchmark.getByRole('button', { name: 'Chạy iPerf3', exact: true })
+    const csvButton = benchmark.getByRole('button', { name: 'Xuất CSV iPerf3', exact: true })
+    await waitDisabled(csvButton)
+    const sample = await clickApi(page, benchmarkButton, '/benchmark', 'POST', 201)
+    assert.equal(sample.gateway_id, 'lab-01')
+    assert(sample.id > 0 && sample.duration_ms > 0 && Date.parse(sample.measured_at))
+    for (const field of ['upload_mbps', 'download_mbps']) {
+      assert(Number.isFinite(sample[field]) && sample[field] > 0, 'Expected actual TCP throughput')
+    }
+    for (const field of ['upload_retransmits', 'download_retransmits']) {
+      assert(Number.isInteger(sample[field]) && sample[field] >= 0, 'Expected a retransmission count')
+    }
+    await waitText(benchmark.locator('.net-benchmark-history'), 'lab-01')
+    const [download] = await Promise.all([page.waitForEvent('download'), csvButton.click()])
+    assert.equal(download.suggestedFilename(), 'geoguard-iperf3.csv')
+    const parts = []
+    for await (const part of await download.createReadStream()) parts.push(part)
+    const file = Buffer.concat(parts)
+    assert.deepEqual([...file.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'CSV should include the UTF-8 BOM')
+    const [header, row] = file.subarray(3).toString('utf8').trim().split(/\r?\n/)
+    assert.equal(header, 'Mã phép đo,Gateway,Thời gian UTC,Upload (Mbps),Download (Mbps),Thời lượng (ms),Gửi lại upload,Gửi lại download')
+    const columns = row.split(',')
+    assert.equal(columns.length, 8)
+    assert.equal(Number(columns[0]), sample.id)
+    assert.equal(columns[1], sample.gateway_id)
+    assert.equal(Date.parse(columns[2]), Date.parse(sample.measured_at))
+    assert.deepEqual(columns.slice(3).map(Number), [sample.upload_mbps, sample.download_mbps,
+      sample.duration_ms, sample.upload_retransmits, sample.download_retransmits])
+    console.log('PASS: authenticated tunnel benchmark, real upload/download, saved history and privacy-safe CSV')
     const measurements = await page.request.get(api + '/metrics', { headers: authHeaders(adminToken) })
     assert.equal(measurements.status(), 200)
     const metrics = await measurements.json()
@@ -289,6 +329,16 @@ async function run() {
     assert.equal(recoveryDenied.status(), 403, 'Viewer must not enable automatic recovery via API')
     const verificationDenied = await page.request.get(api + '/security/verify', { headers: authHeaders(viewerLogin.token) })
     assert.equal(verificationDenied.status(), 403, 'Viewer must not perform active security checks via API')
+    const deniedBenchmark = await page.request.post(api + '/benchmark', {
+      headers: authHeaders(viewerLogin.token), data: { gateway_id: 'lab-01' },
+    })
+    assert.equal(deniedBenchmark.status(), 403, 'Viewer must not generate measurement traffic')
+    await selectTab(page, 'Monitoring')
+    await waitText(benchmark.locator('.net-benchmark-history'), 'lab-01')
+    await waitDisabled(benchmarkButton)
+    const viewerCsv = await page.request.get(reportUrl, { headers: authHeaders(viewerLogin.token) })
+    assert.equal(viewerCsv.status(), 200, 'Viewer may export saved measurements')
+    assert.equal(viewerCsv.headers()['cache-control'], 'no-store')
     await selectTab(page, 'Accounts')
     await page.getByRole('heading', { name: 'Quyền tài khoản' }).waitFor()
     console.log('PASS: viewer UI restrictions, server-side RBAC, and account management')

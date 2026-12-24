@@ -155,3 +155,13 @@
 }
 .net-applied-weights { display:grid;gap:4px;color:#475569;background:#f8fafc;border:1px solid var(--net-line);border-radius:7px;padding:8px;font-size:11px;line-height:1.5 }
 .net-applied-weights strong { color:#1e40af }
+
+.net-benchmark .net-section-head { flex-wrap:wrap }
+.net-benchmark .net-actions { margin:12px 0 }
+.net-benchmark .net-benchmark-history { font-variant-numeric:tabular-nums }
+.net-benchmark-history tbody tr:first-child { background:#f8fafc }
+.net-benchmark-history td.net-rate { min-width:132px }
+.net-rate-track { height:5px;background:#e2e8f0;border-radius:4px;margin-top:4px;overflow:hidden }
+.net-rate-track > div { height:100%;border-radius:4px }
+.net-rate-track .upload { background:#2563eb }
+.net-rate-track .download { background:#0f766e }

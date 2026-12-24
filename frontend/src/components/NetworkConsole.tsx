@@ -7,6 +7,7 @@ import { dateTime, failoverOutcomeLabels, fmt } from '../networkFormat'
 import { networkClient, networkError } from '../networkApi'
 import { REGIONS } from '../networkRegions'
 import { NetworkAuth } from './NetworkAuth'
+import { NetworkBenchmark } from './NetworkBenchmark'
 import { NetworkAccounts } from './NetworkAccounts'
 import { NetworkGatewayManager } from './NetworkGatewayManager'
 import { NetworkLocationTools } from './NetworkLocationTools'
@@ -353,7 +354,9 @@ export function NetworkConsole({ onBack }: { onBack: () => void }) {
             </dl>
           </section></div>}
         {tab === 'monitoring' && <NetworkMonitoring status={status} gateways={gateways} history={metricsHistory}
-          gatewayHistory={gatewayHistory} sessions={sessions} failoverEvents={failoverEvents} syncedAt={syncedAt} />}
+          gatewayHistory={gatewayHistory} sessions={sessions} failoverEvents={failoverEvents} syncedAt={syncedAt}>
+          <NetworkBenchmark api={api} gatewayId={activeGatewayId} canOperate={canOperate} busy={busy} perform={perform} />
+        </NetworkMonitoring>}
         {tab === 'accounts' && <NetworkAccounts api={api} current={user} active />}
       </main>
     </>}

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Activity, ArrowRight, Clock3, Network, Router, ShieldCheck } from 'lucide-react'
 import type { FailoverEvent, Gateway, GatewayMonitoringSample, Metrics, MonitoringSample, NetworkState, SessionRecord } from '../networkTypes'
 import { dateTime, failoverOutcomeLabels, fmt, formatProfile, gatewayHealthLabels, sessionStateLabels } from '../networkFormat'
@@ -101,7 +102,7 @@ export function FailoverTimeline({ events }: { events: FailoverEvent[] }) {
   </section>
 }
 
-export function NetworkMonitoring({ status, gateways, history, gatewayHistory, sessions, failoverEvents, syncedAt }: {
+export function NetworkMonitoring({ status, gateways, history, gatewayHistory, sessions, failoverEvents, syncedAt, children }: {
   status: NetworkState | null
   gateways: Gateway[]
   history: MonitoringSample[]
@@ -109,6 +110,7 @@ export function NetworkMonitoring({ status, gateways, history, gatewayHistory, s
   sessions: SessionRecord[]
   failoverEvents: FailoverEvent[]
   syncedAt: string | null
+  children: ReactNode
 }) {
   const metric = status?.metrics
   const configured = gateways.filter((gateway) => status?.configured_gateway_ids.includes(gateway.id))
@@ -129,6 +131,7 @@ export function NetworkMonitoring({ status, gateways, history, gatewayHistory, s
       <div><span><ShieldCheck />Lượt chuyển thành công</span><strong>{successEvents.length}</strong><small>{lastSuccessful ? `Gần nhất ${fmt(lastSuccessful.duration_ms, ' ms')}` : 'Trong lịch sử tải về'}</small></div>
       <div><span><Clock3 />Cập nhật</span><strong className="net-sync-time">{syncedAt ? shortTime.format(new Date(syncedAt)) : '—'}</strong><small>{syncedAt ? 'Đồng bộ gần nhất' : 'Đang chờ dữ liệu'}</small></div>
     </section>
+    {children}
     <GatewayComparison gateways={gateways} activeGatewayId={activeGatewayId} />
     <section className="net-card net-full"><div className="net-section-head"><h3>Telemetry hiện tại</h3>
       <span className="net-chip lab">{metric?.probe_kind === 'tunnel' ? 'Tunnel' : metric?.probe_kind === 'underlay' ? 'Underlay' : 'Chưa đo'}</span></div>
