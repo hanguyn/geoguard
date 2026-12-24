@@ -1,12 +1,14 @@
+from io import BytesIO
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -201,6 +203,123 @@ class AgentMetricsTests(unittest.TestCase):
                 else:
                     self.assertNotIn("latitude", report)
                     self.assertNotIn("longitude", report)
+
+
+class AgentBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        state = {"state": "connected", "gateway_id": "lab-02", "handshake_at": "2026-01-01T00:00:00+00:00"}
+        for name, result in (
+            ("status", state), ("firewall_verified", True), ("route_interface", agent.INTERFACE),
+            ("tunnel_proof", True), ("wireguard_counters", (state["handshake_at"], 100, 200)),
+        ):
+            override = patch.object(agent, name, return_value=result)
+            setattr(self, name, override.start())
+            self.addCleanup(override.stop)
+
+    def measurement(self, reverse=False):
+        return {
+            "start": {
+                "connected": [{"local_host": agent.CLIENT_TUNNEL, "remote_host": agent.GATEWAY_TUNNEL,
+                               "remote_port": 5201}],
+                "test_start": {"protocol": "TCP", "reverse": int(reverse), "duration": 3},
+            },
+            "end": {
+                "sum_received": {"bits_per_second": 36_000_000 if reverse else 12_500_000,
+                                 "seconds": 3.01, "bytes": 4_700_000},
+                "sum_sent": {"retransmits": 4 if reverse else 2},
+            },
+        }
+
+    def test_tcp_benchmark_uses_only_fixed_tunnel_and_receiver_rates(self):
+        results = [SimpleNamespace(stdout=json.dumps(self.measurement(reverse))) for reverse in (False, True)]
+        with patch.object(agent, "run", side_effect=results) as run, \
+             patch.object(agent.time, "monotonic", side_effect=[100, 107.5]):
+            code, report = agent.benchmark("lab-02")
+        self.assertEqual(code, 200)
+        self.assertEqual(report["gateway_id"], "lab-02")
+        self.assertEqual(report["duration_ms"], 7500)
+        self.assertEqual((report["upload_mbps"], report["download_mbps"]), (12.5, 36.0))
+        self.assertEqual((report["upload_retransmits"], report["download_retransmits"]), (2, 4))
+        self.assertTrue(report["measured_at"].endswith("+00:00"))
+        self.assertEqual(run.call_count, 2)
+        for index, call in enumerate(run.call_args_list):
+            args = call.args
+            self.assertEqual(args[:5], ("iperf3", "-c", "10.66.77.1", "-p", "5201"))
+            self.assertEqual(args[args.index("-B") + 1], "10.66.77.2")
+            self.assertEqual(args[args.index("--bind-dev") + 1], "geoguard0")
+            self.assertEqual(args[args.index("-t") + 1], "3")
+            self.assertEqual("-R" in args, bool(index))
+            self.assertEqual("--rcv-timeout" in args, bool(index))
+            self.assertEqual("--snd-timeout" in args, not index)
+            self.assertLessEqual(call.kwargs["timeout"], 8)
+        self.assertEqual(self.tunnel_proof.call_count, 2)
+        self.assertEqual(self.firewall_verified.call_count, 2)
+
+    def test_rejects_unconfigured_mismatched_or_disconnected_peer_and_concurrency(self):
+        with patch.object(agent, "run") as run:
+            self.assertEqual(agent.benchmark("unconfigured")[0], 400)
+            self.assertEqual(agent.benchmark("lab-01")[0], 409)
+            self.status.return_value = {"state": "disconnected", "gateway_id": None}
+            self.assertEqual(agent.benchmark("lab-02")[0], 409)
+            with agent.BENCHMARK_LOCK:
+                self.assertEqual(agent.benchmark("lab-02")[0], 409)
+            run.assert_not_called()
+
+    def test_rejects_unverified_tunnel_before_or_after_measurement(self):
+        with patch.object(agent, "iperf_measurement", return_value=(15.5, 0)) as measure:
+            self.route_interface.return_value = "eth0"
+            self.assertEqual(agent.benchmark("lab-02")[0], 503)
+            measure.assert_not_called()
+            self.route_interface.return_value = agent.INTERFACE
+            self.tunnel_proof.side_effect = [True, False]
+            code, report = agent.benchmark("lab-02")
+            self.assertEqual(code, 503)
+            self.assertNotIn("upload_mbps", report)
+            self.assertFalse(agent.BENCHMARK_LOCK.locked())
+
+    def test_bad_or_incomplete_output_never_publishes_partial_data(self):
+        for broken in ({"error": "test interrupted"}, {"end": {}}, None):
+            with self.subTest(broken=broken), patch.object(agent, "run", side_effect=[
+                SimpleNamespace(stdout=json.dumps(self.measurement())),
+                SimpleNamespace(stdout=json.dumps(broken)),
+            ]):
+                code, report = agent.benchmark("lab-02")
+                self.assertEqual(code, 503)
+                self.assertNotIn("upload_mbps", report)
+        for field, value in (("bits_per_second", float("nan")), ("seconds", 0.1), ("bytes", -1)):
+            sample = self.measurement()
+            sample["end"]["sum_received"][field] = value
+            with self.subTest(field=field), patch.object(agent, "run", return_value=SimpleNamespace(stdout=json.dumps(sample))):
+                self.assertEqual(agent.benchmark("lab-02")[0], 503)
+        with patch.object(agent, "run", side_effect=subprocess.TimeoutExpired("iperf3", 8)):
+            self.assertEqual(agent.benchmark("lab-02")[0], 503)
+            self.assertFalse(agent.BENCHMARK_LOCK.locked())
+
+    def test_browser_cannot_pass_extra_command_or_destination_arguments(self):
+        body = json.dumps({"gateway_id": "lab-02", "destination": "example.org"}).encode()
+        request = object.__new__(agent.Handler)
+        request.path = "/benchmark"
+        request.headers = {"Content-Length": str(len(body)), "Authorization": "Bearer " + agent.TOKEN}
+        request.rfile = BytesIO(body)
+        request.send_json = Mock()
+        with patch.object(agent, "benchmark") as measure:
+            request.do_POST()
+            self.assertEqual(request.send_json.call_args.args[0], 400)
+            measure.assert_not_called()
+
+    def test_gateway_supervises_tunnel_server_and_stops_resolver_if_it_exits(self):
+        resolver, benchmark = Mock(), Mock()
+        resolver.poll.return_value = None
+        benchmark.poll.return_value = 1
+        with patch.object(gateway.subprocess, "Popen", side_effect=[resolver, benchmark]) as start, \
+             patch.object(gateway.signal, "signal"), patch.object(gateway, "ThreadingHTTPServer"), \
+             patch.object(gateway.threading, "Thread"):
+            self.assertEqual(gateway.main(), 1)
+        server_args = start.call_args_list[1].args[0]
+        self.assertEqual(server_args[:8], ["iperf3", "-s", "-4", "-B", "10.66.77.1", "--bind-dev", "geoguard0", "-p"])
+        self.assertEqual(server_args[8], "5201")
+        resolver.terminate.assert_called_once()
+        resolver.wait.assert_called_once_with(timeout=2)
 
 
 if __name__ == "__main__":

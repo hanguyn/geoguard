@@ -78,32 +78,49 @@ class ProbeHandler(BaseHTTPRequestHandler):
         pass
 
 
+def stop_child(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 def main():
-    # Resolver is reachable only through the VPN interface. The reserved .test
-    # name produces deterministic local DNS-path proof without external DNS.
-    resolver = subprocess.Popen([
-        "dnsmasq", "--keep-in-foreground", "--user=root", "--group=root",
-        "--no-hosts", "--no-resolv", "--server=127.0.0.11",
-        "--listen-address=" + GATEWAY_TUNNEL, "--bind-interfaces",
-        "--address=/probe.geoguard.test/" + GATEWAY_TUNNEL,
-        "--pid-file=",
-    ])
-    servers = [ThreadingHTTPServer((host, 8088), ProbeHandler)
-               for host in (GATEWAY_TUNNEL, UNDERLAY_IP)]
-    servers.append(ThreadingHTTPServer((UNDERLAY_IP, 8089), ProbeHandler))
-    for server in servers:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    children = []
+    servers = []
     try:
-        signal.signal(signal.SIGTERM, lambda *_: resolver.terminate())
-        exit_code = resolver.wait()
+        # The resolver and benchmark server are reachable only on WireGuard.
+        children.append(subprocess.Popen([
+            "dnsmasq", "--keep-in-foreground", "--user=root", "--group=root",
+            "--no-hosts", "--no-resolv", "--server=127.0.0.11",
+            "--listen-address=" + GATEWAY_TUNNEL, "--bind-interfaces",
+            "--address=/probe.geoguard.test/" + GATEWAY_TUNNEL,
+            "--pid-file=",
+        ]))
+        children.append(subprocess.Popen([
+            "iperf3", "-s", "-4", "-B", GATEWAY_TUNNEL, "--bind-dev", "geoguard0",
+            "-p", "5201", "--rcv-timeout", "5000", "--snd-timeout", "5000",
+        ], stdout=subprocess.DEVNULL))
+        for address in ((GATEWAY_TUNNEL, 8088), (UNDERLAY_IP, 8088), (UNDERLAY_IP, 8089)):
+            server = ThreadingHTTPServer(address, ProbeHandler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            servers.append(server)
+        while not stopping.wait(0.25):
+            # A failed child makes this gateway unavailable to the agent.
+            if any(process.poll() is not None for process in children):
+                return 1
+        return 0
     finally:
         for server in servers:
             server.shutdown()
             server.server_close()
-        if resolver.poll() is None:
-            resolver.terminate()
-            resolver.wait()
-    return exit_code
+        for process in children:
+            stop_child(process)
 
 
 if __name__ == "__main__":

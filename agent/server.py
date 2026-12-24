@@ -33,6 +33,8 @@ GATEWAYS = {
 }
 GATEWAY_IPS = [peer["ip"] for peer in GATEWAYS.values()]
 HEALTH_PORT = 8089
+BENCHMARK_PORT = 5201
+BENCHMARK_SECONDS = 3
 UNDERLAY_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_UNDERLAY_IP"]))
 CONTROL_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_CONTROL_IP"]))
 CONTROL_SUBNET = str(ipaddress.IPv4Network(os.environ["GEOGUARD_CONTROL_SUBNET"]))
@@ -306,6 +308,7 @@ def memory_utilization(group):
 
 STATE_LOCK = threading.Lock()
 OPERATION_LOCK = threading.RLock()
+BENCHMARK_LOCK = threading.Lock()
 STATE = {"state": "disconnected", "gateway_id": None, "error": None}
 
 
@@ -548,6 +551,79 @@ def observe_public_ip(active):
         return {"status": "unknown", "detail": "External IP provider was unavailable from the agent path."}
 
 
+def iperf_measurement(reverse, timeout):
+    # Bind both ends to WireGuard. The destination, port and test options never
+    # come from an HTTP request. Use receiver goodput and sender retransmits.
+    args = [
+        "iperf3", "-c", GATEWAY_TUNNEL, "-p", str(BENCHMARK_PORT),
+        "-4", "-B", CLIENT_TUNNEL, "--bind-dev", INTERFACE,
+        "-t", str(BENCHMARK_SECONDS), "-P", "1", "-J",
+        "--connect-timeout", "2000",
+    ]
+    # iPerf3 clients accept the receive timeout only when receiving (-R).
+    if reverse:
+        args.extend(["-R", "--rcv-timeout", "5000"])
+    else:
+        args.extend(["--snd-timeout", "5000"])
+    result = json.loads(run(*args, timeout=timeout).stdout)
+    if not isinstance(result, dict) or result.get("error"):
+        raise ValueError("iPerf3 reported a failed test.")
+    start = result["start"]
+    connection = start["connected"][0]
+    test = start["test_start"]
+    if (connection["local_host"] != CLIENT_TUNNEL or connection["remote_host"] != GATEWAY_TUNNEL
+            or connection["remote_port"] != BENCHMARK_PORT or test["protocol"] != "TCP"
+            or test["duration"] != BENCHMARK_SECONDS or test["reverse"] != int(reverse)):
+        raise ValueError("Benchmark path or direction does not match the requested tunnel.")
+    receiver = result["end"]["sum_received"]
+    rate = receiver["bits_per_second"]
+    seconds = receiver["seconds"]
+    retransmits = result["end"]["sum_sent"]["retransmits"]
+    if (type(rate) not in (float, int) or not math.isfinite(rate) or rate <= 0
+            or type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < BENCHMARK_SECONDS - 0.5
+            or type(receiver["bytes"]) is not int or receiver["bytes"] <= 0
+            or type(retransmits) is not int or retransmits < 0):
+        raise ValueError("Incomplete iPerf3 statistics.")
+    return rate / 1_000_000, retransmits
+
+
+def benchmark(gateway_id):
+    if not isinstance(gateway_id, str) or gateway_id not in GATEWAYS:
+        return 400, {"detail": "Gateway is not provisioned in this agent."}
+    busy = (409, {"detail": "Another network operation is in progress."})
+    if not BENCHMARK_LOCK.acquire(blocking=False):
+        return busy
+    try:
+        if not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
+            return busy
+        try:
+            state = status()
+            if state["state"] != "connected" or state["gateway_id"] != gateway_id:
+                return 409, {"detail": "Benchmark requires the selected active WireGuard gateway."}
+            if not (state["handshake_at"] and firewall_verified()
+                    and route_interface(GATEWAY_TUNNEL) == INTERFACE and tunnel_proof(gateway_id)):
+                raise RuntimeError("Tunnel verification failed.")
+            started = time.monotonic()
+            upload, upload_retransmits = iperf_measurement(False, timeout=8)
+            download, download_retransmits = iperf_measurement(True, timeout=8)
+            if not (wireguard_counters()[0] and firewall_verified()
+                    and route_interface(GATEWAY_TUNNEL) == INTERFACE and tunnel_proof(gateway_id)):
+                raise RuntimeError("Tunnel verification failed after measurement.")
+            return 200, {
+                "gateway_id": gateway_id,
+                "measured_at": utc_now(),
+                "duration_ms": round((time.monotonic() - started) * 1000),
+                "upload_mbps": upload, "download_mbps": download,
+                "upload_retransmits": upload_retransmits, "download_retransmits": download_retransmits,
+            }
+        except (subprocess.SubprocessError, OSError, RuntimeError, ValueError, TypeError, LookupError, OverflowError):
+            return 503, {"detail": "Could not verify a complete iPerf3 measurement through WireGuard."}
+        finally:
+            OPERATION_LOCK.release()
+    finally:
+        BENCHMARK_LOCK.release()
+
+
 def sample_underlay(gateway_id):
     gateway = GATEWAYS[gateway_id]
     destination = gateway["ip"]
@@ -704,6 +780,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(*connect(data.get("gateway_id")))
         elif path == "/reconnect":
             self.send_json(*connect(data.get("gateway_id"), force=True))
+        elif path == "/benchmark":
+            if data.keys() != {"gateway_id"}:
+                self.send_json(400, {"detail": "Only gateway_id is accepted for a benchmark."})
+                return
+            self.send_json(*benchmark(data["gateway_id"]))
         elif path == "/disconnect":
             self.send_json(*disconnect())
         elif path == "/recovery":
