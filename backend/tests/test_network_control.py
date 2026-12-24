@@ -60,6 +60,7 @@ class NetworkControlTests(unittest.TestCase):
         }
         self.peer_metrics = {LAB: self.metrics}
         self.kill_switch = True
+        self.outage = {"active": False, "gateway_id": None, "started_at": None, "expires_at": None}
         self.benchmark_data = {
             "gateway_id": LAB,
             "upload_mbps": 82.25,
@@ -102,6 +103,21 @@ class NetworkControlTests(unittest.TestCase):
             self.state = "disconnected"
             self.gateway_id = None
             return self.agent_status()
+        if path == "/lab/outage":
+            if method == "POST":
+                if self.outage["active"]:
+                    raise network_control.AgentConflict("Lab outage already in progress.")
+                started = datetime.now(timezone.utc)
+                self.outage = {
+                    "active": True,
+                    "gateway_id": body["gateway_id"],
+                    "started_at": started.isoformat(),
+                    "expires_at": (started + timedelta(seconds=60)).isoformat(),
+                }
+            return self.outage
+        if path == "/lab/restore":
+            self.outage = {"active": False, "gateway_id": None, "started_at": None, "expires_at": None}
+            return self.outage
         if path == "/benchmark":
             return {"measured_at": datetime.now(timezone.utc).isoformat(), **self.benchmark_data}
         if path == "/verify":
@@ -597,6 +613,99 @@ class NetworkControlTests(unittest.TestCase):
         history = self.client.get("/api/network/benchmarks").json()
         self.assertEqual([row["upload_mbps"] for row in history], [30, 20])
         self.assertEqual(self.client.get("/api/network/benchmarks?limit=1").json(), history[:1])
+
+
+    def test_outage_permissions_and_fixed_inputs(self):
+        url = "/api/network/lab/outage"
+        self.configure_multi()
+        self.enable_and_connect()
+        for role in ("viewer", "operator"):
+            self.actor = AuthUser(id=3, username=role, role=role)
+            self.assertEqual(self.client.get(url).json(), self.outage)
+            self.assertEqual(self.client.post(url, json={"gateway_id": LAB}).status_code, 403)
+            self.assertEqual(self.client.post("/api/network/lab/restore", json={}).status_code, 403)
+        self.actor = AuthUser(id=1, username="controller", role="admin")
+        for body in ({}, {"gateway_id": "jp-01"}, {"gateway_id": LAB, "duration": 30},
+                     {"gateway_id": LAB, "host": "localhost"}, {"gateway_id": LAB, "command": "stop"}):
+            self.assertEqual(self.client.post(url, json=body).status_code, 422)
+        self.assertEqual(self.client.post("/api/network/lab/restore", json={"gateway_id": LAB}).status_code, 422)
+        self.assertFalse(any(method == "POST" and path.startswith("/lab/") for method, path, _, _ in self.calls))
+
+    def test_outage_guards_active_tunnel_armed_policy_and_fresh_standby(self):
+        self.configure_multi()
+        url = "/api/network/lab/outage"
+        data = {"gateway_id": LAB}
+        self.assertEqual(self.client.post(url, json=data).status_code, 409)
+        self.assertEqual(self.client.post("/api/network/connect", json=data).status_code, 200)
+        self.assertEqual(self.client.post(url, json=data).status_code, 409)
+        self.assertEqual(self.client.post("/api/network/recovery", json={"enabled": True}).status_code, 200)
+        self.assertEqual(self.client.post(url, json={"gateway_id": "lab-02"}).status_code, 409)
+        self.kill_switch = False
+        self.assertEqual(self.client.post(url, json=data).status_code, 409)
+        self.kill_switch = True
+        self.peer_metrics["lab-02"]["healthy"] = False
+        self.peer_metrics["lab-03"]["monitored_at"] = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        self.assertEqual(self.client.post(url, json=data).status_code, 409)
+        self.peer_metrics["lab-02"]["healthy"] = True
+        async def hold_measurement():
+            async with network_control.benchmark_lock:
+                self.assertEqual(self.client.post(url, json=data).status_code, 409)
+        asyncio.run(hold_measurement())
+        self.assertFalse(any(path == "/lab/outage" for _, path, _, _ in self.calls))
+        self.available = False
+        self.assertEqual(self.client.post(url, json=data).status_code, 503)
+
+    def test_outage_proxies_only_the_selected_peer_and_monitor_performs_failover(self):
+        self.configure_multi()
+        self.enable_and_connect({"latency": 1, "packet_loss": 0, "load": 0, "bandwidth": 0})
+        url = "/api/network/lab/outage"
+        start = self.client.post(url, json={"gateway_id": LAB})
+        self.assertEqual(start.status_code, 200, start.text)
+        self.assertEqual(start.headers["Cache-Control"], "no-store")
+        self.assertTrue(start.json()["active"])
+        self.assertEqual(self.client.get(url).json(), start.json())
+        self.assertIn(("POST", "/lab/outage", {"gateway_id": LAB}, None), self.calls)
+        self.assertFalse(any(path == "/reconnect" for _, path, _, _ in self.calls))
+        self.assertEqual(self.failover_events(), [])
+        self.assertEqual(self.client.post(url, json={"gateway_id": LAB}).status_code, 409)
+
+        self.state = "error"
+        self.peer_metrics[LAB]["healthy"] = False
+        self.monitor_once()
+        self.assertEqual(self.gateway_id, "lab-02")
+        self.assertEqual(self.failover_events()[0]["outcome"], "success")
+        self.assertEqual(self.client.post("/api/network/disconnect").status_code, 200)
+        for _ in range(2):
+            restored = self.client.post("/api/network/lab/restore", json={})
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertFalse(restored.json()["active"])
+            self.assertEqual(restored.json(), self.client.get(url).json())
+        self.assertIn(("POST", "/lab/restore", {}, None), self.calls)
+        with self.sessions() as session:
+            events = list(session.scalars(select(NetworkAuditEvent).where(
+                NetworkAuditEvent.action.in_(["network.lab.outage", "network.lab.restore"]))))
+            self.assertEqual([row.outcome for row in events], ["success", "failure", "success", "success"])
+            self.assertEqual(events[0].subject, LAB)
+
+    def test_outage_rejects_malformed_or_expired_agent_response(self):
+        url = "/api/network/lab/outage"
+        now = datetime.now(timezone.utc)
+        for state in (
+            {"active": True, "gateway_id": "jp-01", "started_at": now.isoformat(),
+             "expires_at": (now + timedelta(seconds=60)).isoformat()},
+            {"active": True, "gateway_id": LAB, "started_at": now.isoformat(),
+             "expires_at": (now + timedelta(seconds=120)).isoformat()},
+            {"active": True, "gateway_id": LAB, "started_at": (now - timedelta(seconds=61)).isoformat(),
+             "expires_at": (now - timedelta(seconds=1)).isoformat()},
+            {"active": True, "gateway_id": LAB, "started_at": None, "expires_at": None},
+            {"active": False, "gateway_id": LAB, "started_at": None, "expires_at": None},
+        ):
+            with self.subTest(state=state):
+                self.outage = state
+                self.assertEqual(self.client.get(url).status_code, 502)
+        self.available = False
+        self.assertEqual(self.client.get(url).status_code, 503)
+        self.assertEqual(self.client.post("/api/network/lab/restore", json={}).status_code, 503)
 
 
 if __name__ == "__main__":

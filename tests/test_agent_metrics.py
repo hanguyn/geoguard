@@ -1,3 +1,4 @@
+from datetime import datetime
 from io import BytesIO
 import importlib.util
 import json
@@ -320,6 +321,145 @@ class AgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(server_args[8], "5201")
         resolver.terminate.assert_called_once()
         resolver.wait.assert_called_once_with(timeout=2)
+
+
+class AgentOutageTests(unittest.TestCase):
+    def setUp(self):
+        self.routes = set()
+        self.fail_add = False
+        self.fail_delete = False
+        self.timers = []
+        agent.set_state("connected", "lab-02")
+        self.addCleanup(agent.set_state, "disconnected")
+        for module, name, kwargs in (
+            (agent, "run", {"side_effect": self.route_command}),
+            (agent, "wireguard_counters", {"return_value": ("2026-01-01T00:00:00Z", 10, 20)}),
+            (agent, "firewall_verified", {"return_value": True}),
+            (agent.threading, "Timer", {"side_effect": self.make_timer}),
+        ):
+            override = patch.object(module, name, **kwargs)
+            setattr(self, name, override.start())
+            self.addCleanup(override.stop)
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        self.fail_delete = False
+        agent.restore_outage()
+
+    def make_timer(self, delay, callback, args):
+        timer = Mock(delay=delay, callback=callback, args=args)
+        self.timers.append(timer)
+        return timer
+
+    def route_command(self, *args, **kwargs):
+        if args[4] == "show":
+            address = args[args.index("exact") + 1].split("/")[0]
+            self.assertEqual(args[-4:], ("proto", agent.OUTAGE_PROTOCOL, "type", "blackhole"))
+            rows = [{"dst": address, "metric": agent.OUTAGE_METRIC}] if address in self.routes else []
+            return SimpleNamespace(stdout=json.dumps(rows))
+        action, prefix = args[3], args[5]
+        self.assertEqual(args[4], "blackhole")
+        self.assertEqual(args[6:], ("table", "main", "proto", agent.OUTAGE_PROTOCOL,
+                                    "metric", str(agent.OUTAGE_METRIC)))
+        self.assertTrue(prefix.endswith("/32"))
+        address = prefix.split("/")[0]
+        self.assertIn(address, agent.GATEWAY_IPS)
+        if action == "add":
+            self.routes.add(address)
+            if self.fail_add:
+                raise subprocess.TimeoutExpired("ip", 3)
+        elif action == "del":
+            if not self.fail_delete:
+                self.routes.discard(address)
+        else:
+            self.fail("Unexpected route operation")
+
+    def test_only_active_peer_is_affected_and_restore_is_idempotent(self):
+        code, outage = agent.start_outage("lab-02")
+        self.assertEqual(code, 200)
+        self.assertTrue(outage["active"])
+        self.assertEqual((datetime.fromisoformat(outage["expires_at"]) -
+                          datetime.fromisoformat(outage["started_at"])).total_seconds(), 60)
+        self.assertEqual(self.routes, {agent.GATEWAYS["lab-02"]["ip"]})
+        self.assertEqual(self.timers[0].delay, 60)
+        self.timers[0].start.assert_called_once()
+        self.assertEqual(agent.outage_status(), outage)
+        self.assertEqual(agent.start_outage("lab-02")[0], 409)
+        self.assertEqual(agent.benchmark("lab-02")[0], 409)
+        agent.set_state("connected", "lab-01")
+        self.assertEqual(agent.start_outage("lab-01")[0], 409)
+        self.assertEqual(agent.restore_outage(), (200, {"active": False, "gateway_id": None,
+                                                         "started_at": None, "expires_at": None}))
+        self.assertFalse(self.routes)
+        self.timers[0].cancel.assert_called_once()
+        self.assertEqual(agent.restore_outage()[0], 200)
+
+    def test_expiry_ignores_canceled_timer_and_retries_failed_cleanup(self):
+        agent.start_outage("lab-02")
+        old = self.timers[0]
+        agent.restore_outage()
+        agent.start_outage("lab-02")
+        old.callback(*old.args)
+        self.assertTrue(agent.outage_status()["active"])
+        self.fail_delete = True
+        current = self.timers[-1]
+        current.callback(*current.args)
+        self.assertTrue(agent.outage_status()["active"])
+        self.assertEqual(self.timers[-1].delay, 1)
+        retry = self.timers[-1]
+        self.fail_delete = False
+        retry.callback(*retry.args)
+        self.assertFalse(self.routes)
+        self.assertFalse(agent.outage_status()["active"])
+
+    def test_add_timeout_rolls_back_route_and_timer(self):
+        self.fail_add = True
+        self.assertEqual(agent.start_outage("lab-02")[0], 503)
+        self.assertFalse(self.routes)
+        self.assertFalse(agent.outage_status()["active"])
+        self.timers[0].cancel.assert_called_once()
+
+    def test_invalid_or_unprotected_fault_requests_are_rejected(self):
+        for invalid in ("172.29.240.11", "lab-04", None, ["lab-01"]):
+            self.assertEqual(agent.start_outage(invalid)[0], 400)
+        self.assertEqual(agent.start_outage("lab-03")[0], 409)
+        with agent.BENCHMARK_LOCK:
+            self.assertEqual(agent.start_outage("lab-02")[0], 409)
+        self.firewall_verified.return_value = False
+        self.assertEqual(agent.start_outage("lab-02")[0], 409)
+        agent.set_state("disconnected")
+        self.assertEqual(agent.start_outage("lab-02")[0], 409)
+        self.assertFalse(self.routes)
+        self.assertFalse(self.timers)
+
+    def test_disconnect_and_restart_clean_only_tagged_routes(self):
+        agent.start_outage("lab-02")
+        with patch.object(agent, "clean_tunnel"), patch.object(agent, "set_dns"), \
+             patch.object(agent, "ORIGINAL_DNS"), patch.object(agent, "remove_firewall"), \
+             patch.object(agent, "status", return_value={"state": "disconnected"}):
+            self.assertEqual(agent.disconnect()[0], 200)
+        self.assertFalse(agent.outage_status()["active"])
+        self.assertFalse(self.routes)
+        self.routes.update([agent.GATEWAYS["lab-01"]["ip"], agent.GATEWAYS["lab-03"]["ip"], "172.29.240.99"])
+        agent.cleanup_stale_outages()
+        self.assertEqual(self.routes, {"172.29.240.99"})
+
+    def test_http_requires_auth_and_rejects_extra_fields(self):
+        for path, data in (("/lab/outage", {"gateway_id": "lab-02", "duration": 120}),
+                           ("/lab/outage", {"gateway_id": "lab-02", "ip": "172.29.240.10"}),
+                           ("/lab/restore", {"gateway_id": "lab-02"})):
+            body = json.dumps(data).encode()
+            request = object.__new__(agent.Handler)
+            request.path = path
+            request.headers = {"Content-Length": str(len(body))}
+            request.rfile = BytesIO(body)
+            request.send_json = Mock()
+            request.do_POST()
+            self.assertEqual(request.send_json.call_args.args[0], 401)
+            request.headers["Authorization"] = "Bearer " + agent.TOKEN
+            request.do_POST()
+            self.assertEqual(request.send_json.call_args.args[0], 400)
+        self.assertFalse(self.routes)
 
 
 if __name__ == "__main__":

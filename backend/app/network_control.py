@@ -31,6 +31,9 @@ from .network_control_schemas import (
     GatewayRegistration,
     GatewayView,
     LAB_IDS,
+    LabOutageRequest,
+    LabOutageStatus,
+    LabRestoreRequest,
     MonitoringSnapshot,
     NetworkStatus,
     RecommendationRequest,
@@ -681,18 +684,25 @@ def list_benchmarks(
     return benchmark_history(limit)
 
 
-async def active_benchmark_session(expected_gateway: str | None) -> tuple[str, str]:
-    status = await observe_status()
+def require_lab_tunnel(status: NetworkStatus, expected_gateway: str | None) -> str:
     if not status.available:
         raise HTTPException(503, status.reason)
-    session_id = record_session(status)
-    if (not session_id or status.gateway_id not in LAB_IDS or not status.handshake_at
+    if (status.state != "connected" or status.gateway_id not in LAB_IDS or not status.handshake_at
             or status.checks.get("kill_switch_active") is not True
             or status.checks.get("interface_exists") is not True):
-        raise HTTPException(409, "Cần kết nối WireGuard đang hoạt động và bật kill switch để đo iPerf3.")
+        raise HTTPException(409, "Cần kết nối WireGuard đang hoạt động và bật kill switch trong Docker Lab.")
     if expected_gateway is not None and status.gateway_id != expected_gateway:
-        raise HTTPException(409, "Gateway đang hoạt động đã thay đổi. Hãy chọn lại trước khi đo.")
-    return status.gateway_id, session_id
+        raise HTTPException(409, "Gateway đang hoạt động đã thay đổi. Hãy chọn lại trước khi tiếp tục.")
+    return status.gateway_id
+
+
+async def active_benchmark_session(expected_gateway: str | None) -> tuple[str, str]:
+    status = await observe_status()
+    session_id = record_session(status)
+    gateway_id = require_lab_tunnel(status, expected_gateway)
+    if session_id is None:
+        raise HTTPException(409, "Không có phiên WireGuard đang hoạt động.")
+    return gateway_id, session_id
 
 
 def save_benchmark(measurement: BenchmarkMeasurement) -> BenchmarkResult:
@@ -981,3 +991,75 @@ async def update_recovery(request: RecoveryRequest, user: AuthUser = Depends(req
                     finish_event(pending, "interrupted", "Người dùng tắt tự động khôi phục.", datetime.now(timezone.utc))
     audit_event(user, action, "success")
     return recovery_status()
+
+
+async def agent_outage(method: str, path: str, body: dict | None = None) -> LabOutageStatus:
+    try:
+        payload = await agent_request(method, path, body)
+        state = LabOutageStatus.model_validate(payload)
+    except AgentConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except AgentError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(502, "VPN agent trả về trạng thái sự cố lab không hợp lệ.") from exc
+
+    if state.active:
+        now = datetime.now(timezone.utc)
+        if state.started_at > now + timedelta(seconds=5) or state.expires_at <= now:
+            raise HTTPException(502, "Thời gian sự cố lab không hợp lệ.")
+    return state
+
+
+@router.get("/lab/outage", response_model=LabOutageStatus)
+async def lab_outage(response: Response, user: AuthUser = Depends(require_user)):
+    response.headers["Cache-Control"] = "no-store"
+    return await agent_outage("GET", "/lab/outage")
+
+
+@router.post("/lab/outage", response_model=LabOutageStatus)
+async def start_lab_outage(request: LabOutageRequest, response: Response, user: AuthUser = Depends(require_admin)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with session_lock:
+            if benchmark_lock.locked():
+                raise HTTPException(409, "Hãy đợi phép đo iPerf3 hoàn tất trước khi giả lập sự cố.")
+            status = await observe_status()
+            gateway_id = require_lab_tunnel(status, request.gateway_id)
+            with SessionLocal.begin() as session:
+                policy = recovery_policy(session)
+                if (not policy.enabled or policy.gateway_id != gateway_id or policy.region != "LAB"
+                        or policy.consecutive_failures >= RECOVERY_ATTEMPT_LIMIT or pending_event(session)):
+                    raise HTTPException(409, "Hãy bật tự động khôi phục cho phiên kết nối hiện tại.")
+            if not any(gateway.kind == "lab" and gateway.id != gateway_id and gateway.available
+                       for gateway in inventory_views(status)):
+                raise HTTPException(409, "Cần có ít nhất một gateway dự phòng với số đo mới và trạng thái tốt.")
+            # The agent isolates only the selected peer. The ordinary monitor
+            # must detect the outage and decide whether and where to reconnect.
+            state = await agent_outage("POST", "/lab/outage", {"gateway_id": gateway_id})
+            if not state.active or state.gateway_id != gateway_id:
+                raise HTTPException(502, "VPN agent chưa xác nhận sự cố trên gateway đã chọn.")
+    except HTTPException:
+        audit_event(user, "network.lab.outage", "failure", request.gateway_id)
+        raise
+    audit_event(user, "network.lab.outage", "success", gateway_id)
+    return state
+
+
+@router.post("/lab/restore", response_model=LabOutageStatus)
+async def restore_lab(
+    request: LabRestoreRequest,
+    response: Response,
+    user: AuthUser = Depends(require_admin),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        async with session_lock:
+            state = await agent_outage("POST", "/lab/restore", {})
+            if state.active:
+                raise HTTPException(502, "VPN agent chưa xác nhận đã khôi phục gateway.")
+    except HTTPException:
+        audit_event(user, "network.lab.restore", "failure")
+        raise
+    audit_event(user, "network.lab.restore", "success")
+    return state

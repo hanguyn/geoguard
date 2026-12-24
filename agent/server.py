@@ -13,7 +13,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -35,6 +35,10 @@ GATEWAY_IPS = [peer["ip"] for peer in GATEWAYS.values()]
 HEALTH_PORT = 8089
 BENCHMARK_PORT = 5201
 BENCHMARK_SECONDS = 3
+OUTAGE_SECONDS = 60
+# These tags are reserved for explicit lab faults in the agent namespace only.
+OUTAGE_PROTOCOL = "245"
+OUTAGE_METRIC = 4242
 UNDERLAY_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_UNDERLAY_IP"]))
 CONTROL_IP = str(ipaddress.IPv4Address(os.environ["GEOGUARD_CONTROL_IP"]))
 CONTROL_SUBNET = str(ipaddress.IPv4Network(os.environ["GEOGUARD_CONTROL_SUBNET"]))
@@ -309,6 +313,9 @@ def memory_utilization(group):
 STATE_LOCK = threading.Lock()
 OPERATION_LOCK = threading.RLock()
 BENCHMARK_LOCK = threading.Lock()
+OUTAGE_LOCK = threading.Lock()
+OUTAGE = None
+OUTAGE_TIMER = None
 STATE = {"state": "disconnected", "gateway_id": None, "error": None}
 
 
@@ -441,12 +448,126 @@ def safe_cleanup():
         pass
 
 
+def outage_route(gateway_id, action):
+    prefix = GATEWAYS[gateway_id]["ip"] + "/32"
+    run("ip", "-4", "route", action, "blackhole", prefix, "table", "main",
+        "proto", OUTAGE_PROTOCOL, "metric", str(OUTAGE_METRIC), check=action == "add")
+
+
+def has_outage_route(gateway_id):
+    address = GATEWAYS[gateway_id]["ip"]
+    result = run("ip", "-4", "-j", "route", "show", "table", "main",
+                 "exact", address + "/32", "proto", OUTAGE_PROTOCOL, "type", "blackhole")
+    routes = json.loads(result.stdout)
+    if not isinstance(routes, list):
+        raise ValueError("Invalid route listing.")
+    return any(route.get("dst") in (address, address + "/32") and route.get("metric") == OUTAGE_METRIC
+               for route in routes)
+
+
+def remove_outage_route(gateway_id):
+    outage_route(gateway_id, "del")
+    if has_outage_route(gateway_id):
+        raise RuntimeError("Lab outage route still present.")
+
+
+def cleanup_stale_outages():
+    # A restarted process has no timer. Remove only the lab's exact tagged
+    # host routes, leaving the main routing table and kill switch intact.
+    for gateway_id in GATEWAYS:
+        if has_outage_route(gateway_id):
+            remove_outage_route(gateway_id)
+
+
+def outage_status():
+    with OUTAGE_LOCK:
+        if OUTAGE is not None:
+            return OUTAGE.copy()
+        return {"active": False, "gateway_id": None, "started_at": None, "expires_at": None}
+
+
+def clear_outage_locked():
+    global OUTAGE, OUTAGE_TIMER
+    if OUTAGE is None:
+        return True
+    try:
+        remove_outage_route(OUTAGE["gateway_id"])
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+        return False
+    OUTAGE_TIMER.cancel()
+    OUTAGE_TIMER = None
+    OUTAGE = None
+    return True
+
+
+def expire_outage(outage):
+    global OUTAGE_TIMER
+    # Do not wait behind a long benchmark, connect or monitor cycle. A canceled
+    # callback must never remove a route belonging to a later outage.
+    with OUTAGE_LOCK:
+        if OUTAGE is not outage:
+            return
+        if not clear_outage_locked():
+            OUTAGE_TIMER = threading.Timer(1, expire_outage, args=(outage,))
+            OUTAGE_TIMER.daemon = True
+            OUTAGE_TIMER.start()
+
+
+def restore_outage():
+    with OUTAGE_LOCK:
+        if not clear_outage_locked():
+            return 503, {"detail": "Could not remove the lab outage route."}
+        return 200, {"active": False, "gateway_id": None, "started_at": None, "expires_at": None}
+
+
+def start_outage(gateway_id):
+    global OUTAGE, OUTAGE_TIMER
+    if not isinstance(gateway_id, str) or gateway_id not in GATEWAYS:
+        return 400, {"detail": "Gateway is not provisioned in this agent."}
+    if BENCHMARK_LOCK.locked() or not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
+        return 409, {"detail": "Another network operation is in progress."}
+    try:
+        state = get_state()
+        if state["state"] != "connected" or state["gateway_id"] != gateway_id:
+            return 409, {"detail": "An outage requires the selected active lab gateway."}
+        with OUTAGE_LOCK:
+            if OUTAGE is not None or has_outage_route(gateway_id):
+                return 409, {"detail": "A lab outage is already active."}
+            if not wireguard_counters()[0] or not firewall_verified():
+                return 409, {"detail": "A protected WireGuard tunnel is required."}
+            started_at = datetime.now(timezone.utc)
+            outage = {
+                "active": True, "gateway_id": gateway_id, "started_at": started_at.isoformat(),
+                "expires_at": (started_at + timedelta(seconds=OUTAGE_SECONDS)).isoformat(),
+            }
+            # Arm the timer first, so a timeout or failure verifying a newly
+            # installed route cannot leave the fault without a cleanup path.
+            timer = threading.Timer(OUTAGE_SECONDS, expire_outage, args=(outage,))
+            timer.daemon = True
+            timer.start()
+            OUTAGE, OUTAGE_TIMER = outage, timer
+            try:
+                outage_route(gateway_id, "add")
+                if not has_outage_route(gateway_id):
+                    raise RuntimeError("Lab outage route was not installed.")
+            except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+                clear_outage_locked()
+                raise
+            return 200, outage.copy()
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+        return 503, {"detail": "Could not verify the lab outage route."}
+    finally:
+        OPERATION_LOCK.release()
+
+
 def disconnect():
     # The Control Plane disarms failover before issuing a user disconnect.
     # Clear the kill switch only after removing the tunnel and cleaning DNS.
     if not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
         return 409, {"detail": "Another network operation is in progress."}
     try:
+        if restore_outage()[0] != 200:
+            raise RuntimeError("Could not clear the lab outage route.")
         clean_tunnel()
         set_dns(ORIGINAL_DNS.read_bytes())
         remove_firewall()
@@ -597,6 +718,8 @@ def benchmark(gateway_id):
         if not OPERATION_LOCK.acquire(timeout=OPERATION_WAIT_SECONDS):
             return busy
         try:
+            if outage_status()["active"]:
+                return 409, {"detail": "A lab outage is already active."}
             state = status()
             if state["state"] != "connected" or state["gateway_id"] != gateway_id:
                 return 409, {"detail": "Benchmark requires the selected active WireGuard gateway."}
@@ -745,6 +868,8 @@ class Handler(BaseHTTPRequestHandler):
                 with STATE_LOCK:
                     metrics = [item.copy() for item in GATEWAY_METRICS.values()]
                 self.send_json(200, {"gateways": metrics})
+            elif path.path == "/lab/outage":
+                self.send_json(200, outage_status())
             elif path.path == "/recovery":
                 self.send_json(200, recovery_policy())
             elif path.path == "/verify":
@@ -785,6 +910,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(400, {"detail": "Only gateway_id is accepted for a benchmark."})
                 return
             self.send_json(*benchmark(data["gateway_id"]))
+        elif path == "/lab/outage":
+            if data.keys() != {"gateway_id"}:
+                self.send_json(400, {"detail": "Only gateway_id is accepted for a lab outage."})
+                return
+            self.send_json(*start_outage(data["gateway_id"]))
+        elif path == "/lab/restore":
+            if data:
+                self.send_json(400, {"detail": "A lab restore requires an empty request."})
+                return
+            self.send_json(*restore_outage())
         elif path == "/disconnect":
             self.send_json(*disconnect())
         elif path == "/recovery":
@@ -797,6 +932,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    cleanup_stale_outages()
     ensure_original_dns()
     if firewall_installed() or interface_exists():
         set_state("error", GATEWAY_ID, "Recovered an incomplete lab network state. Disconnect or retry.")

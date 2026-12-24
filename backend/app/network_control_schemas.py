@@ -2,7 +2,7 @@ import base64
 import binascii
 import ipaddress
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -332,3 +332,37 @@ class BenchmarkMeasurement(BaseModel):
 
 class BenchmarkResult(BenchmarkMeasurement):
     id: int
+
+
+class LabOutageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    gateway_id: str
+
+    @field_validator("gateway_id")
+    @classmethod
+    def lab_gateway(cls, value: str) -> str:
+        if value not in LAB_IDS:
+            raise ValueError("Chỉ được chọn gateway của Docker Lab.")
+        return value
+
+
+class LabRestoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LabOutageStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    active: bool = Field(strict=True)
+    gateway_id: str | None
+    started_at: AwareDatetime | None
+    expires_at: AwareDatetime | None
+
+    @model_validator(mode="after")
+    def check_state(self) -> "LabOutageStatus":
+        if self.active:
+            if (self.gateway_id not in LAB_IDS or self.started_at is None or self.expires_at is None
+                    or self.expires_at - self.started_at != timedelta(seconds=60)):
+                raise ValueError("Trạng thái sự cố lab không hợp lệ.")
+        elif any(value is not None for value in (self.gateway_id, self.started_at, self.expires_at)):
+            raise ValueError("Sự cố đã kết thúc phải xóa thông tin gateway và thời gian.")
+        return self
